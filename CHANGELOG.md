@@ -21,6 +21,8 @@ versioning.
   using one another user made is not treated as isolated.
 - Save listing no longer reads `config.save_directory` from a script outside
   the project that a linked `game/*.rpy` points to.
+- A stop whose cleanup fails no longer lists a dangling link it left behind
+  in `files_deleted`.
 
 ## [0.7.6] - 2026-11-18
 
