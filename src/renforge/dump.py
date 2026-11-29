@@ -22,8 +22,9 @@ From at least Ren'Py 8.4.1, ``Script.namemap`` is keyed by ``Node``
 ``dump.py`` unwraps ``Node`` keys before that check; the namemap itself
 stays Node-keyed. RenForge follows that dump unwrap in the dump subprocess
 instead of rewriting installed or cached SDK files: each
-``compile --json-dump`` injects a temporary ``.rpe.py`` adapter via
-``RENPY_SEARCHPATH``. The adapter still normalizes Node-keyed namemaps
+``compile --json-dump`` injects a temporary ``.rpe`` adapter via
+``RENPY_SEARCHPATH``, the extension form every Ren'Py 8 loads (``.rpe.py``
+came only in 8.3). The adapter still normalizes Node-keyed namemaps
 even when ``dump.py`` already unwraps; it is a no-op only when keys are
 already strings. The pinned default SDK is 8.5.3; compatible 8.4.1+ and
 8.5.x installs are supported.
@@ -32,21 +33,23 @@ already strings. The pinned default SDK is 8.5.3; compatible 8.4.1+ and
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from .project import RenpyProject
+from .save_isolation import renpy_tool_environment, write_renpy_extension
 from .sdk import RenpySdk
 from .util.subprocess import run_command
 
 _DEFINITION_CATEGORIES = ("label", "define", "screen", "transform", "callable")
 
-JSON_DUMP_ADAPTER_FILENAME = "renforge_json_dump.rpe.py"
+JSON_DUMP_ADAPTER_FILENAME = "renforge_json_dump.rpe"
 
-# Executed inside the Ren'Py dump subprocess (bundled Python, no renforge
-# import). Keep this self-contained and compatible with Ren'Py 8.4+.
+# The autorun.py of the .rpe, executed inside the Ren'Py dump subprocess
+# (bundled Python, no renforge import). Keep this self-contained and
+# compatible with every Ren'Py 8: on string-keyed namemaps (before 8.4) it
+# changes nothing.
 JSON_DUMP_ADAPTER_SOURCE = '''# renforge json-dump adapter — unwrap Node-keyed namemap without editing SDK files
 import renpy.dump as _renforge_dump_mod
 
@@ -90,12 +93,9 @@ if not getattr(_renforge_dump_mod.dump, "_renforge_json_dump_adapter", False):
 '''
 
 
-def _json_dump_searchpath_env(adapter_dir: Path) -> dict[str, str]:
-    adapter = str(adapter_dir)
-    existing = os.environ.get("RENPY_SEARCHPATH", "")
-    if existing:
-        return {"RENPY_SEARCHPATH": f"{adapter}::{existing}"}
-    return {"RENPY_SEARCHPATH": adapter}
+def _json_dump_searchpath_env(adapter_dir: Path, env: dict[str, str]) -> dict[str, str]:
+    """``env`` (from renpy_tool_environment) with the dump adapter searched first."""
+    return dict(env, RENPY_SEARCHPATH=f"{adapter_dir}::{env['RENPY_SEARCHPATH']}")
 
 
 def run_native_dump(sdk: RenpySdk, project: RenpyProject, *, timeout: int = 180) -> dict[str, Any]:
@@ -105,37 +105,35 @@ def run_native_dump(sdk: RenpySdk, project: RenpyProject, *, timeout: int = 180)
     normally does) and introspects the parsed script. Raises ``RuntimeError``
     if Ren'Py produced no dump file.
 
-    The dump subprocess receives an isolated ``.rpe.py`` adapter on
+    The dump subprocess receives an isolated ``.rpe`` adapter on
     ``RENPY_SEARCHPATH``. SDK files under ``sdk.root`` are never modified.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-dump-adapter-") as adapter_home:
-        adapter_dir = Path(adapter_home)
-        (adapter_dir / JSON_DUMP_ADAPTER_FILENAME).write_text(
-            JSON_DUMP_ADAPTER_SOURCE,
-            encoding="utf-8",
-        )
-        out_fd, out_name = tempfile.mkstemp(prefix="renforge-jsondump-", suffix=".json")
-        os.close(out_fd)
-        out_path = Path(out_name)
-        out_path.unlink(missing_ok=True)  # Ren'Py writes <file>.new then renames into place.
+    with tempfile.TemporaryDirectory(prefix="renforge-dump-", ignore_cleanup_errors=True) as work_home:
+        # The adapter folder goes on RENPY_SEARCHPATH; the output folder must
+        # not, so the two are siblings. Leaving the block removes both, along
+        # with the <out>.new partial Ren'Py leaves when it is cut off.
+        adapter_dir = Path(work_home) / "adapter"
+        out_dir = Path(work_home) / "out"
+        adapter_dir.mkdir()
+        out_dir.mkdir()
+        write_renpy_extension(adapter_dir / JSON_DUMP_ADAPTER_FILENAME, JSON_DUMP_ADAPTER_SOURCE)
+        out_path = out_dir / "dump.json"
 
-        try:
-            command = project.renpy_command(sdk, ("compile", "--json-dump", str(out_path)))
+        command = project.renpy_command(sdk, ("compile", "--json-dump", str(out_path)))
+        with renpy_tool_environment() as env:
             result = run_command(
                 command,
                 timeout=timeout,
-                env=_json_dump_searchpath_env(adapter_dir),
+                env=_json_dump_searchpath_env(adapter_dir, env),
             )
 
-            if not out_path.exists() or out_path.stat().st_size == 0:
-                raise RuntimeError(
-                    "Ren'Py produced no JSON dump "
-                    f"(returncode={result.returncode}, timed_out={result.timed_out}).\n"
-                    f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-                )
-            return json.loads(out_path.read_text(encoding="utf-8"))
-        finally:
-            out_path.unlink(missing_ok=True)
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            raise RuntimeError(
+                "Ren'Py produced no JSON dump "
+                f"(returncode={result.returncode}, timed_out={result.timed_out}).\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+        return json.loads(out_path.read_text(encoding="utf-8"))
 
 
 def normalize_definitions(raw_dump: dict[str, Any]) -> list[dict[str, Any]]:
