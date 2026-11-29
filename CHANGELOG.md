@@ -27,6 +27,8 @@ versioning.
   the ones it deleted in `files_deleted`.
 - `renforge_launch_status` drops a launch's language-mismatch message once
   the game reports the requested language.
+- A Live Editor save of a file under `game/game/` names that file in
+  `files_touched`, not `game/<file>`.
 
 ## [0.7.6] - 2026-11-18
 
