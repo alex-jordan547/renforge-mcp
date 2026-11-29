@@ -14,6 +14,8 @@ versioning.
 - The activity journal keeps an entry whose receipt holds an undecodable
   path past the first 32, and pruning never deletes the sidecar just
   written, even after the clock moved backward.
+- A running game that reports a relative save location or HOME is never
+  treated as isolated: the game resolves it from its own working directory.
 
 ## [0.7.6] - 2026-11-18
 

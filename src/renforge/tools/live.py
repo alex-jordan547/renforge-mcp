@@ -638,20 +638,27 @@ def _external_exposed_components(report: dict[str, Any]) -> frozenset[str]:
 
     HOME is isolated only when the bridge reports one inside a session root;
     saves only when it lists save locations and every one is inside a session
-    root. Anything unreported or unresolvable counts as the player's.
+    root. Anything unreported or unresolvable counts as the player's, and so
+    does a relative path: the game resolves it against its own working
+    directory, not the server's.
     """
     exposed: set[str] = set()
     home = report.get("home")
-    if not (isinstance(home, str) and home and path_in_session_root(home)):
+    if not _reported_in_session_root(home):
         exposed.add(HOME_COMPONENT)
     locations = report.get("save_locations")
     if not (
         isinstance(locations, list)
         and locations
-        and all(isinstance(item, str) and item and path_in_session_root(item) for item in locations)
+        and all(_reported_in_session_root(item) for item in locations)
     ):
         exposed.add(SAVEDIR_COMPONENT)
     return frozenset(exposed)
+
+
+def _reported_in_session_root(value: Any) -> bool:
+    """Whether a path a running game reported is absolute and in a session root."""
+    return isinstance(value, str) and bool(value) and Path(value).is_absolute() and path_in_session_root(value)
 
 
 def _isolation_mismatch(
