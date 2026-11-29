@@ -29,6 +29,8 @@ versioning.
   the game reports the requested language.
 - A Live Editor save of a file under `game/game/` names that file in
   `files_touched`, not `game/<file>`.
+- A stop's `files_deleted` receipt also names the Live Editor asset
+  directories it removed, after the files they held.
 
 ## [0.7.6] - 2026-11-18
 
