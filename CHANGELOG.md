@@ -31,6 +31,9 @@ versioning.
   `files_touched`, not `game/<file>`.
 - A stop's `files_deleted` receipt also names the Live Editor asset
   directories it removed, after the files they held.
+- Listing or importing saves no longer fails when an ancestor of the save
+  folder can be traversed but not listed (POSIX); only the listed folder
+  itself needs read access.
 
 ## [0.7.6] - 2026-11-18
 
