@@ -23,6 +23,8 @@ versioning.
   the project that a linked `game/*.rpy` points to.
 - A stop whose cleanup fails no longer lists a dangling link it left behind
   in `files_deleted`.
+- A stop that fails partway through removing the bridge files still lists
+  the ones it deleted in `files_deleted`.
 
 ## [0.7.6] - 2026-11-18
 
