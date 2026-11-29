@@ -25,6 +25,8 @@ versioning.
   in `files_deleted`.
 - A stop that fails partway through removing the bridge files still lists
   the ones it deleted in `files_deleted`.
+- `renforge_launch_status` drops a launch's language-mismatch message once
+  the game reports the requested language.
 
 ## [0.7.6] - 2026-11-18
 
