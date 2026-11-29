@@ -138,6 +138,15 @@ with a short public-tool `agent_workflow` and a pointer to
 [docs/LIVE_EDITOR.md](LIVE_EDITOR.md). Use only public MCP tools with the
 editor — never private test-only `editor_task0_*` handlers.
 
+## Runtime compatibility
+
+On Ren'Py 8.0-8.2 the character callbacks do not carry the line, so the
+bridge reports it as the say statement wrote it: `[...]` interpolations are
+left unsubstituted (`"Hello, [name]."`), since substituting them again would
+run the game's expressions a second time. For `extend` it reports the
+previous line, the interjection and the extension. 8.3 and later report the
+displayed line.
+
 ## Save isolation
 
 Isolation is **opt-in**. Pass `savedir="temporary"` to a launch, or set

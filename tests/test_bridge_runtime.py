@@ -350,8 +350,13 @@ def running_bridge(tmp_path, monkeypatch):
 
     sys.modules.pop("_renforge_runtime", None)
 
-    globs = {"__name__": "bridge_rpy", "renpy": renpy, **_game_store_names()}
+    class RevertableObject(object):
+        """Ren'Py's store `object`: its changes are logged for rollback and saved."""
+
+    globs = {"__name__": "bridge_rpy", "renpy": renpy, "object": RevertableObject, **_game_store_names()}
     exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
+    # Runtime state is never a revertable object, so saves never pickle it.
+    assert not isinstance(sys.modules["_renforge_runtime"].bridge, RevertableObject)
     # The bridge never replaces a game's own store variables.
     assert globs["types"] == ["sword", "shield"] and globs["json"] == {"save": 1}
 
@@ -1231,6 +1236,8 @@ def test_editor_reactivation_does_not_restore_a_previous_game_screen(
     renpy.hide_screen = lambda name, **_kwargs: active_screens.discard(name)
 
     exec(compile(_load_editor_body(), "editor.rpy", "exec"), globs)
+    # The coordinator IO holds a queue and a socket; a revertable object would be pickled into saves.
+    assert not issubclass(globs["_RenforgeEditorCoordinatorIO"], globs["object"])
     try:
         state = globs["_renforge_editor_state"]()
         state.active = True
@@ -4903,3 +4910,249 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
 
     assert reply["ok"] is True
     assert reply["rescan_error"] == "OSError: savedir unreadable"
+
+
+# --- load_slot and engine control flow -----------------------------------------
+
+
+def _record_business(running_bridge, monkeypatch):
+    """Record business events as emitted (an inline restart stops the drain)."""
+    globs = running_bridge.globs
+    original = globs["_renforge_emit_business"]
+    emitted = []
+
+    def record(event_name, **data):
+        emitted.append((event_name, data))
+        return original(event_name, **data)
+
+    monkeypatch.setitem(globs, "_renforge_emit_business", record)
+    return emitted
+
+
+def _catch_engine_signal(running_bridge, monkeypatch, signal):
+    """Let the stand-in main loop take ``signal`` the way Ren'Py's context loop would."""
+    globs = running_bridge.globs
+    drain = globs["renforge_drain_bridge"]
+    caught = []
+
+    def drain_until_signal():
+        try:
+            drain()
+        except signal as exc:
+            caught.append(exc)
+
+    monkeypatch.setitem(globs, "renforge_drain_bridge", drain_until_signal)
+    return caught
+
+
+def _restart_on_load(renpy):
+    """Make the stand-in ``renpy.load`` raise RestartTopContext, as Ren'Py 8.0/8.1 do inside the drain."""
+    RestartTopContext = type("RestartTopContext", (Exception,), {})
+    renpy.game = types.SimpleNamespace(RestartTopContext=RestartTopContext)
+    renpy.can_load = lambda slot: True
+
+    def load(slot):
+        raise RestartTopContext()
+
+    renpy.load = load
+    return RestartTopContext
+
+
+def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_bridge, monkeypatch):
+    """Ren'Py 8.0/8.1 load by raising RestartTopContext inside the drain."""
+    renpy = running_bridge.renpy
+    restart = _restart_on_load(renpy)
+    caught = _catch_engine_signal(running_bridge, monkeypatch, restart)
+    emitted = _record_business(running_bridge, monkeypatch)
+    monkeypatch.delattr(renpy, "invoke_in_main_thread", raising=False)
+
+    reply = running_bridge.client.load_slot("teams")
+
+    assert reply["ok"] is True
+    assert reply["slot"] == "teams" and reply["restarting"] is True
+    assert emitted == [("load.completed", {"slot": "teams", "restored_label": None})]
+    # The restart reached the engine instead of being reported as an error.
+    deadline = time.monotonic() + 2.0
+    while not caught and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(caught) == 1
+
+
+def test_a_deferred_load_reports_load_completed_once(running_bridge, monkeypatch):
+    """From Ren'Py 8.2 the load runs later, from the engine's invoke queue.
+
+    The handler already reported it; the queued load raising the engine's
+    restart must not report a second, uncorrelated load.completed.
+    """
+    renpy = running_bridge.renpy
+    restart = _restart_on_load(renpy)
+    emitted = _record_business(running_bridge, monkeypatch)
+    queued = []
+    monkeypatch.setattr(renpy, "invoke_in_main_thread", lambda fn, *args, **kwargs: queued.append(fn), raising=False)
+
+    reply = running_bridge.client.load_slot("branch-a")
+    assert reply["ok"] is True and "restarting" not in reply
+    assert len(queued) == 1
+    with pytest.raises(restart) as raised:
+        queued[0]()
+    assert not hasattr(raised.value, "renforge_result")
+    assert [name for name, _data in emitted] == ["load.completed"]
+
+
+def test_an_inline_load_restart_keeps_the_rescan_warning(running_bridge, monkeypatch):
+    """A failed rescan with a slot Ren'Py still lists: the restart reply says so."""
+    renpy = running_bridge.renpy
+    restart = _restart_on_load(renpy)
+    _catch_engine_signal(running_bridge, monkeypatch, restart)
+
+    def scan():
+        raise OSError("savedir unreadable")
+
+    monkeypatch.setattr(renpy, "loadsave", types.SimpleNamespace(location=types.SimpleNamespace(scan=scan)),
+                        raising=False)
+    monkeypatch.delattr(renpy, "invoke_in_main_thread", raising=False)
+    reply = running_bridge.client.load_slot("teams")
+    assert reply["ok"] is True and reply["restarting"] is True
+    assert reply["rescan_error"] == "OSError: savedir unreadable"
+
+
+@pytest.mark.parametrize("name", ["RestartContext", "RestartTopContext", "FullRestartException",
+                                  "UtterRestartException", "QuitException"])
+def test_engine_restart_and_quit_signals_are_control_flow(running_bridge, monkeypatch, name):
+    """A restart or quit raised inside a request reaches the engine; it is not an error."""
+    signal = type(name, (Exception,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(**{name: signal}), raising=False)
+    is_control_flow = running_bridge.globs["_renforge_is_script_control_flow"]
+    assert is_control_flow(signal()) is True
+    assert is_control_flow(RuntimeError("boom")) is False
+
+
+def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    renpy.can_load = lambda slot: True
+
+    def load(slot):
+        raise RuntimeError("corrupt save")
+
+    renpy.load = load
+    emitted = _record_business(running_bridge, monkeypatch)
+    monkeypatch.delattr(renpy, "invoke_in_main_thread", raising=False)
+    reply = running_bridge.client.load_slot("teams")
+    assert reply["ok"] is False and "corrupt save" in reply["error"], reply
+    assert [name for name, _data in emitted if name == "load.completed"] == []
+
+
+# --- Ren'Py 8.0-8.2 callback shapes ---------------------------------------------
+
+
+def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path, monkeypatch):
+    """8.0 has the single config.label_callback; the bridge chains the game's own."""
+    import sys
+
+    module = sys.modules[__name__]
+    original = module._fake_renpy
+    made = {}
+    game_labels = []
+
+    def renpy_8_0(store):
+        renpy = original(store)
+        del renpy.config.label_callbacks
+        renpy.config.label_callback = lambda name, abnormal: game_labels.append(name)
+        made["renpy"] = renpy
+        return renpy
+
+    monkeypatch.setattr(module, "_fake_renpy", renpy_8_0)
+    _project_root, bridge, stderr = _exec_bridge_with_env(
+        tmp_path, monkeypatch, env={"RENFORGE_BRIDGE_TOKEN": "b" * 64, "RENFORGE_BRIDGE_SESSION_ID": "a" * 32})
+    try:
+        assert bridge is not None, stderr.getvalue()
+        made["renpy"].config.label_callback("start", False)
+        assert bridge.current_label == "start"
+        assert game_labels == ["start"]
+    finally:
+        if bridge is not None:
+            bridge.stop.set()
+
+
+def test_dialogue_is_recorded_when_the_say_callback_carries_no_text(running_bridge):
+    """8.0-8.2 call character callbacks without ``what``; the line is on _last_say_what."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    running_bridge.store._last_say_what = "An older engine's line."
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "An older engine's line."
+    # 8.3+ pass the text itself, which wins.
+    on_say("begin", interact=True, type="say", what="A newer engine's line.")
+    assert bridge.last_say == "A newer engine's line."
+
+
+
+def _say_statement(running_bridge, monkeypatch, *, who, raw, recorded):
+    """Stand in for an 8.0-8.2 say statement: what the engine stores before the callbacks run."""
+    renpy = running_bridge.renpy
+    node = types.SimpleNamespace(who=who, what=raw)
+    context = types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: context
+    game.script = types.SimpleNamespace(lookup=lambda name: node)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+    monkeypatch.setattr(renpy.config, "extend_interjection", "{fast}", raising=False)
+    running_bridge.store._last_raw_what = raw
+    running_bridge.store._last_say_what = recorded
+
+
+def test_an_extend_on_an_older_engine_records_the_extended_line(running_bridge, monkeypatch):
+    """8.0-8.2: extend does not record its line before the callbacks, so _last_say_what is the previous one."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="e", raw="Hello", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Hello"
+    _say_statement(running_bridge, monkeypatch, who="extend", raw=" again", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    # The line extend shows, as 8.3+ pass it in ``what``.
+    assert bridge.last_say == "Hello{fast} again"
+    assert running_bridge.client.get_state().get("dialogue") == "Hello{fast} again"
+
+
+def test_a_sayer_that_does_not_record_its_line_is_still_recorded(running_bridge, monkeypatch):
+    """A character with record_say=False (like ``centered``) leaves _last_say_what at the previous line."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="centered", raw="Chapter Two", recorded="An earlier line.")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Chapter Two"
+
+
+def test_an_older_engine_line_is_reported_as_written_without_running_game_code(running_bridge, monkeypatch):
+    """8.0-8.2 keep only the written line; substituting it again would run its [expressions] once more."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    counter = {"value": 1}  # the engine already substituted the line once, for display
+
+    def substitute(text, scope=None, force=False, translate=True):
+        counter["value"] += 1  # like [next_line_number()]: each substitution advances game state
+        return text.replace("[next_line_number()]", str(counter["value"])), True
+
+    monkeypatch.setattr(running_bridge.renpy, "substitutions", types.SimpleNamespace(substitute=substitute),
+                        raising=False)
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="e", raw="Line [next_line_number()].",
+                   recorded="Line [next_line_number()].")
+    on_say("begin", interact=True, type="say")
+    on_say("show", interact=True, type="say")
+    assert counter["value"] == 1
+    assert bridge.last_say == "Line [next_line_number()]."
+    # extend still shows the previous line plus its own text, as written.
+    _say_statement(running_bridge, monkeypatch, who="extend", raw=" More [next_line_number()].",
+                   recorded="Line [next_line_number()].")
+    on_say("begin", interact=True, type="say")
+    assert counter["value"] == 1
+    assert bridge.last_say == "Line [next_line_number()].{fast} More [next_line_number()]."

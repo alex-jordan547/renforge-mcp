@@ -53,7 +53,10 @@ init python:
     if not hasattr(_renforge_runtime, "bridge"):
         _renforge_runtime.bridge = None
 
-    class _RenforgeRequest(object):
+    # The plain object: `object` in init python is Ren'Py's RevertableObject,
+    # whose changes go into the rollback log, and saving would then pickle the
+    # bridge's queue and locks ("cannot pickle '_thread.lock' object").
+    class _RenforgeRequest(builtins.object):
         # NB: no __slots__ — Ren'Py forbids slotted classes in init python
         # (they are incompatible with its rollback machinery).
         def __init__(self, command, payload):
@@ -63,7 +66,7 @@ init python:
             self.result = None
             self.error = None
 
-    class _RenforgeBridge(object):
+    class _RenforgeBridge(builtins.object):
         def __init__(self, host, port, token, project_root, session_id):
             self.host = host
             self.port = port
@@ -1217,6 +1220,7 @@ init python:
         return result
 
     def _renforge_h_load_slot(payload):
+        """Load a save slot; before Ren'Py 8.2 the reply says the engine is restarting into it."""
         payload = payload or {}
         slot = payload.get("slot")
         if not isinstance(slot, str) or not slot.strip():
@@ -1250,8 +1254,23 @@ init python:
         if not callable(load):
             return {"ok": False, "error": "save loading is unavailable"}
 
+        # From 8.2 invoke_in_main_thread queues the load and returns, so this
+        # handler reports it below. Only an inline load (no queue, before 8.2)
+        # ends this request with the engine's restart and must report it here.
+        inline = not callable(getattr(renpy, "invoke_in_main_thread", None))
+
         def _do_load():
-            load(slot)
+            try:
+                load(slot)
+            except Exception as exc:
+                if inline and _renforge_is_script_control_flow(exc):
+                    # The engine restarts into the loaded game after the reply.
+                    _renforge_emit_business("load.completed", slot=slot, restored_label=None)
+                    restart = {"ok": True, "slot": slot, "restored_label": None, "restarting": True}
+                    if rescan_error is not None:
+                        restart["rescan_error"] = rescan_error
+                    setattr(exc, "renforge_result", restart)
+                raise
 
         _renforge_invoke(_do_load)
         bridge = _renforge_runtime.bridge
@@ -1767,12 +1786,17 @@ init python:
         returns a value raises EndInteraction. The drain runs on the main
         thread inside `ui.interact`, so these have to reach the context loop;
         caught there, a working button becomes a silent no-op reported as an
-        error.
+        error. Ren'Py's restart and quit signals count too: a load, restart,
+        or quit performed inside a request must reach the engine.
         """
         if _renforge_is_end_interaction(exc):
             return True
         game = getattr(renpy, "game", None)
-        for name in ("JumpException", "CallException"):
+        # Loading, restarting, and quitting work by raising these. Before 8.2
+        # there is no invoke_in_main_thread, so a load runs inside the drain.
+        for name in ("JumpException", "CallException",
+                     "RestartContext", "RestartTopContext", "FullRestartException",
+                     "UtterRestartException", "QuitException"):
             signal = getattr(game, name, None)
             if isinstance(signal, type) and isinstance(exc, signal):
                 return True
@@ -4561,6 +4585,36 @@ init python:
             except Exception:
                 pass
 
+    def _renforge_older_engine_line():
+        """The line a say statement shows, for Ren'Py 8.0-8.2, whose callbacks omit it, as written.
+
+        The statement stores its text on ``_last_raw_what`` before the
+        callbacks run. Only sayers that record their line also set
+        ``_last_say_what``; ``extend`` does not, and shows the previous line,
+        the interjection and its own text. The text is reported as written,
+        with ``[...]`` interpolations unsubstituted: substituting it here would
+        run the game's expressions again (a ``[next_line_number()]`` would
+        advance on every callback), and the engine keeps no copy of the
+        substituted line. 8.3+ pass the displayed line as ``what``. None when
+        neither is known.
+        """
+        try:
+            raw = getattr(renpy.store, "_last_raw_what", None)
+            recorded = getattr(renpy.store, "_last_say_what", None)
+        except Exception:
+            return None
+        if not isinstance(raw, builtins.str) or not raw:
+            return recorded if isinstance(recorded, builtins.str) and recorded else None
+        try:
+            node = renpy.game.script.lookup(renpy.game.context().current)
+            sayer = getattr(node, "who", None)
+        except Exception:
+            sayer = None
+        if sayer == "extend" and isinstance(recorded, builtins.str):
+            interjection = getattr(renpy.config, "extend_interjection", "") or ""
+            return recorded + interjection + raw
+        return raw
+
     def _renforge_install_callbacks(bridge):
         def _renforge_on_label(name, abnormal):
             bridge.current_label = name
@@ -4570,6 +4624,9 @@ init python:
             # Callbacks fire several times per line ("begin"/"show"/"end"); record
             # the text once, on the first event that carries it.
             what = kwargs.get("what")
+            if what is None and event in ("begin", "show"):
+                # 8.3+ pass ``what``; 8.0-8.2 call the same hook without it.
+                what = _renforge_older_engine_line()
             if event in ("begin", "show") and what and what != bridge.last_say:
                 previous_say = bridge.last_say
                 bridge.last_say = what
@@ -4596,7 +4653,21 @@ init python:
                 return previous(short_msg, full_msg, traceback_fn)
             return False  # not handled: let Ren'Py show its normal error screen
 
-        renpy.config.label_callbacks.append(_renforge_on_label)
+        # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
+        # no list; assigning one would not be called.
+        label_callbacks = getattr(renpy.config, "label_callbacks", None)
+        # `list` in init python is RevertableList, so a config list fails that check.
+        if isinstance(label_callbacks, builtins.list):
+            label_callbacks.append(_renforge_on_label)
+        elif hasattr(renpy.config, "label_callback"):
+            previous_label = renpy.config.label_callback
+
+            def _renforge_on_label_compat(name, abnormal=False):
+                _renforge_on_label(name, abnormal)
+                if callable(previous_label):
+                    return previous_label(name, abnormal)
+
+            renpy.config.label_callback = _renforge_on_label_compat
         renpy.config.all_character_callbacks.append(_renforge_on_say)
         bridge.prev_exception_handler = renpy.config.exception_handler
         renpy.config.exception_handler = _renforge_exception_handler
