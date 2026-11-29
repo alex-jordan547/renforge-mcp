@@ -11,6 +11,10 @@ versioning.
 
 ### Fixed
 
+- The activity journal keeps an entry whose receipt holds an undecodable
+  path past the first 32, and pruning never deletes the sidecar just
+  written, even after the clock moved backward.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
