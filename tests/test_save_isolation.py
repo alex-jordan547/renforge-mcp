@@ -1751,3 +1751,21 @@ def test_a_session_root_another_user_made_is_not_a_session_root(tmp_path: Path, 
     real_getuid = os.getuid
     monkeypatch.setattr(os, "getuid", lambda: real_getuid() + 1)
     assert path_in_session_root(root / "saves") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_parse_save_directory_never_reads_a_script_through_a_link(tmp_path: Path) -> None:
+    # A linked options.rpy must not lend the declaration of a script
+    # outside the project; a linked project root is still read.
+    outside = tmp_path / "outside.rpy"
+    outside.write_text('define config.save_directory = "Outside"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    game = project / "game"
+    game.mkdir(parents=True)
+    (game / "options.rpy").symlink_to(outside)
+    (game / "zz.rpy").write_text('define config.save_directory = "Inside"\n', encoding="utf-8")
+    linked_root = tmp_path / "library"
+    linked_root.symlink_to(project, target_is_directory=True)
+
+    assert parse_save_directory(project) == "Inside"
+    assert parse_save_directory(linked_root) == "Inside"

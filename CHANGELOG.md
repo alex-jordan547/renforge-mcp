@@ -19,6 +19,8 @@ versioning.
 - On POSIX, a `renforge-session-*` folder in the temp dir counts as a
   session root only if it exists and this user owns it, so a running game
   using one another user made is not treated as isolated.
+- Save listing no longer reads `config.save_directory` from a script outside
+  the project that a linked `game/*.rpy` points to.
 
 ## [0.7.6] - 2026-11-18
 
