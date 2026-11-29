@@ -16,6 +16,9 @@ versioning.
   written, even after the clock moved backward.
 - A running game that reports a relative save location or HOME is never
   treated as isolated: the game resolves it from its own working directory.
+- On POSIX, a `renforge-session-*` folder in the temp dir counts as a
+  session root only if it exists and this user owns it, so a running game
+  using one another user made is not treated as isolated.
 
 ## [0.7.6] - 2026-11-18
 
