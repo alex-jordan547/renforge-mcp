@@ -11,6 +11,9 @@ versioning.
 
 ### Fixed
 
+- A game whose store shadows a builtin or one of the bridge's imports (such as
+  `define id = Character(...)`) no longer breaks the bridge.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
