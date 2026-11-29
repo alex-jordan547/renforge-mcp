@@ -11,6 +11,9 @@ versioning.
 
 ### Fixed
 
+- A shadow lint (`renforge_validate`, the Live Editor gate) whose shadow
+  folder already exists fails without deleting that folder.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
