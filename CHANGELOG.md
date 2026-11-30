@@ -10,9 +10,9 @@ versioning.
 ### Changed
 
 - `renforge_validate`: a failed result that used zero-byte media placeholders
-  carries a `hint` naming `RENFORGE_SHADOW_MEDIA=copy`. When cleanup fails
-  after lint has finished, `SHADOW_CLEANUP_FAILED` carries the lint verdict
-  in `details.lint`.
+  carries a `hint` naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is
+  already set. When cleanup fails after lint has finished,
+  `SHADOW_CLEANUP_FAILED` carries the lint verdict in `details.lint`.
 
 ### Fixed
 

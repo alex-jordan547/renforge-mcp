@@ -351,6 +351,20 @@ def test_validate_failure_with_placeholders_says_the_shadow_was_approximate(
     assert "hint" not in faithful
 
 
+def test_validate_hint_is_not_given_when_media_is_already_copied(monkeypatch) -> None:
+    """In copy mode only linked-directory placeholders remain, and copy cannot reach them."""
+    from renforge.editor.shadow import ShadowLintResult
+    from renforge.tools.validate import _result_payload
+
+    failed = ShadowLintResult(
+        ok=False, returncode=1, timed_out=False, stdout="", stderr="", truncated=False, placeholders=2
+    )
+    monkeypatch.setenv("RENFORGE_SHADOW_MEDIA", "copy")
+    payload = _result_payload(failed, checks=[], keep_shadow=False, sdk_version="8.5.3")
+    assert payload["placeholders"] == 2
+    assert "hint" not in payload
+
+
 def test_validate_project_does_not_create_project_state(monkeypatch, tmp_path) -> None:
     import shutil
 

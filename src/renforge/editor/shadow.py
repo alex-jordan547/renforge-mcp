@@ -153,7 +153,11 @@ class _LinkedScanBudget:
 def _scan_linked_directory(
     link: Path, budget: _LinkedScanBudget | None = None
 ) -> _LinkedDirectoryScan:
-    """Inspect a linked directory's target without reading or copying bytes."""
+    """Inspect a linked directory's target without reading or copying bytes.
+
+    ``budget`` is the entry and time allowance shared by every scan of one
+    plan; ``None`` gives this call a fresh allowance of its own.
+    """
     if budget is None:
         budget = _LinkedScanBudget()
     try:
