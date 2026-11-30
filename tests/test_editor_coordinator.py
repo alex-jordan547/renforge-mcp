@@ -2051,12 +2051,18 @@ def test_shadow_linked_scan_with_no_allowance_left_touches_nothing() -> None:
         assert scan.source_found is None
 
 
-def _slow_lstat_under(monkeypatch, shadow, root: Path, now: list[float], seconds: float) -> None:
-    """Make each lstat below *root* take *seconds* on the shadow module's own clock and Path."""
+def _slow_lstat_under(monkeypatch, shadow, link: Path, now: list[float], seconds: float) -> None:
+    """Make each lstat inside *link*'s target take *seconds* on the shadow module's own clock and Path.
+
+    The scan walks what the link resolves to: the real target for a symlink,
+    the copy itself when _link_directory_or_simulate had to simulate one. The
+    lstat of the link itself, done before the scan, stays free.
+    """
+    root = link.resolve()
 
     class _SlowPath(type(Path())):
         def lstat(self):
-            if self.is_relative_to(root):
+            if self != root and self.is_relative_to(root):
                 now[0] += seconds
             return super().lstat()
 
@@ -2075,7 +2081,7 @@ def test_shadow_linked_scan_charges_the_last_lstat(monkeypatch, tmp_path: Path) 
     (external / "bg.png").write_bytes(b"png")
     _link_directory_or_simulate(monkeypatch, project.root / "game" / "images", external)
     monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
-    _slow_lstat_under(monkeypatch, shadow, external, [0.0], 5.0)
+    _slow_lstat_under(monkeypatch, shadow, project.root / "game" / "images", [0.0], 5.0)
 
     plan = shadow.plan_shadow_project(project)
 
@@ -2099,7 +2105,7 @@ def test_shadow_linked_scan_charges_the_lstat_that_found_source(monkeypatch, tmp
     _link_directory_or_simulate(monkeypatch, project.root / "game" / "a_scripts", scripts)
     _link_directory_or_simulate(monkeypatch, project.root / "game" / "b_images", images)
     monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
-    _slow_lstat_under(monkeypatch, shadow, scripts, [0.0], 5.0)
+    _slow_lstat_under(monkeypatch, shadow, project.root / "game" / "a_scripts", [0.0], 5.0)
 
     plan = shadow.plan_shadow_project(project)
 
