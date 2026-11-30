@@ -619,6 +619,23 @@ def test_partial_savedir_cleanup_never_reports_a_dangling_link_it_left(
     assert result["files_deleted"] == []
 
 
+def test_cleanup_receipt_claims_nothing_it_cannot_check(tmp_path: Path) -> None:
+    """Only a missing entry counts as deleted; any other lstat error claims nothing."""
+    from renforge.bridge.launcher import _entry_gone
+
+    class _Unreadable:
+        def lstat(self):
+            raise PermissionError(errno.EACCES, "denied")
+
+    class _Missing:
+        def lstat(self):
+            raise FileNotFoundError(errno.ENOENT, "gone")
+
+    assert _entry_gone(_Unreadable()) is False  # type: ignore[arg-type]
+    assert _entry_gone(_Missing()) is True  # type: ignore[arg-type]
+    assert _entry_gone(tmp_path) is False
+
+
 def test_close_waits_for_a_writer_holding_the_session_open(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
     project_root.mkdir()

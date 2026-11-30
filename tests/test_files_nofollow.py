@@ -646,6 +646,13 @@ def test_list_directory_nofollow_reads_no_entry_metadata(
     ]
 
 
+def _patch_files_open(monkeypatch: pytest.MonkeyPatch, fake_open) -> None:
+    """Replace ``os.open`` for util.files only; the shared os module stays real."""
+    import types
+
+    monkeypatch.setattr(files_module, "os", types.SimpleNamespace(**{**vars(os), "open": fake_open}))
+
+
 def _search_only_flag() -> int:
     return getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
 
@@ -672,7 +679,8 @@ def test_posix_chains_open_ancestors_search_only(
 
     # A wrapped os.open is not in os.supports_dir_fd; keep the descriptor path.
     monkeypatch.setattr(files_module, "_posix_dir_fd_supported", lambda: True)
-    monkeypatch.setattr(files_module.os, "open", recording_open)
+    _patch_files_open(monkeypatch, recording_open)
+    assert os.open is real_open  # other threads keep the real one
 
     assert [name for name, _st in scan_directory_nofollow(saves)] == ["1-1.save"]
 
@@ -740,6 +748,7 @@ def test_posix_chain_falls_back_when_the_kernel_rejects_the_search_flag(
 
     # A wrapped os.open is not in os.supports_dir_fd; keep the descriptor path.
     monkeypatch.setattr(files_module, "_posix_dir_fd_supported", lambda: True)
-    monkeypatch.setattr(files_module.os, "open", old_kernel_open)
+    _patch_files_open(monkeypatch, old_kernel_open)
+    assert os.open is real_open  # other threads keep the real one
 
     assert scan_directory_nofollow(tmp_path / "saves") == []
