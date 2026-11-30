@@ -2020,7 +2020,9 @@ def test_shadow_linked_scan_time_budget_is_shared_across_links(
     # Every clock read advances one second: each scan alone stays under the
     # budget, the two together do not.
     clock = iter(range(1_000_000))
-    monkeypatch.setattr(shadow.time, "monotonic", lambda: float(next(clock)))
+    # Replace the shadow module's own clock only; time.monotonic stays real
+    # for every other thread.
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: float(next(clock))))
     monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
 
     plan = shadow.plan_shadow_project(project)

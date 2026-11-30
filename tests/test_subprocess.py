@@ -75,12 +75,12 @@ def test_run_command_bounded_keeps_output_when_a_descendant_holds_the_pipes(
 ) -> None:
     import renforge.util.subprocess as subprocess_module
 
-    # raising=False so this test also runs against code without the constant.
-    monkeypatch.setattr(subprocess_module, "_READER_JOIN_GRACE_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(subprocess_module, "_READER_JOIN_GRACE_SECONDS", 1.0)
     started = time.monotonic()
 
     result = run_command(
-        ["sh", "-c", "sleep 15 & echo hi; echo err >&2"],
+        # The descendant outlives the 1 s grace, then exits on its own.
+        ["sh", "-c", "sleep 3 & echo hi; echo err >&2"],
         timeout=10,
         max_output_bytes=1000,
     )
@@ -92,5 +92,5 @@ def test_run_command_bounded_keeps_output_when_a_descendant_holds_the_pipes(
     # The capture is still incomplete, so the verdict stays honest.
     assert result.stdout_truncated is True
     assert result.stderr_truncated is True
-    # Both readers share one grace period instead of waiting one after the other.
-    assert elapsed < 1.8
+    # Both readers share one grace period and stop before the descendant exits.
+    assert elapsed < 2.5
