@@ -156,10 +156,17 @@ def _scan_linked_directory(
     """Inspect a linked directory's target without reading or copying bytes.
 
     ``budget`` is the entry and time allowance shared by every scan of one
-    plan; ``None`` gives this call a fresh allowance of its own.
+    plan; ``None`` gives this call a fresh allowance of its own. A scan that
+    starts with nothing left is uninspectable before it resolves or lists
+    the target, even when the target would turn out to be empty: knowing it
+    is empty would itself cost a listing. Time spent after the last entry
+    check is charged before the scan returns, and a source-free result that
+    the charge leaves over budget is uninspectable too.
     """
     if budget is None:
         budget = _LinkedScanBudget()
+    if budget.entries <= 0 or budget.seconds <= 0:
+        return _UNINSPECTABLE_LINKED_DIRECTORY
     try:
         target = link.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -176,15 +183,19 @@ def _scan_linked_directory(
         nonlocal complete
         complete = False
 
-    def _budget_exceeded() -> bool:
-        # Charge one entry and the time since the last check, so the time
-        # between scans of different links is not counted.
+    def _time_exceeded() -> bool:
+        # Charge the time since the last check, so the time between scans of
+        # different links is not counted.
         nonlocal last_check
         now = time.monotonic()
-        budget.entries -= 1
         budget.seconds -= now - last_check
         last_check = now
-        return budget.entries < 0 or budget.seconds < 0
+        return budget.seconds < 0
+
+    def _budget_exceeded() -> bool:
+        # Charge one entry and the time since the last check.
+        budget.entries -= 1
+        return _time_exceeded() or budget.entries < 0
 
     for current, dirs, filenames in os.walk(
         target, topdown=True, followlinks=False, onerror=_record_error
@@ -231,12 +242,15 @@ def _scan_linked_directory(
             if suffix in _LOADABLE_SCRIPT_SUFFIXES or filename.casefold().endswith(
                 _REN_PY_SUFFIX
             ):
+                # Source already fails closed; the charge is for later links.
+                _time_exceeded()
                 return _LinkedDirectoryScan(source_found=True)
             if suffix in _EXCLUDED_SUFFIXES:
                 continue
             files.append((relative_current / filename).as_posix())
 
-    if not complete:
+    # The last entry's lstat and the walk after it are not charged yet.
+    if _time_exceeded() or not complete:
         return _UNINSPECTABLE_LINKED_DIRECTORY
     return _LinkedDirectoryScan(
         source_found=False,

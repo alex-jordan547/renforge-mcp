@@ -2034,6 +2034,81 @@ def test_shadow_linked_scan_time_budget_is_shared_across_links(
     )
 
 
+def test_shadow_linked_scan_with_no_allowance_left_touches_nothing() -> None:
+    # Once the shared allowance is spent, a later link is uninspectable before
+    # its target is resolved or listed, even if that target is empty.
+    import renforge.editor.shadow as shadow
+
+    class _UntouchableLink:
+        def resolve(self, strict=False):
+            raise AssertionError("an exhausted scan must not resolve its target")
+
+    for budget in (
+        shadow._LinkedScanBudget(entries=0, seconds=1.0),
+        shadow._LinkedScanBudget(entries=1, seconds=0.0),
+    ):
+        scan = shadow._scan_linked_directory(_UntouchableLink(), budget)  # type: ignore[arg-type]
+        assert scan.source_found is None
+
+
+def _slow_lstat_under(monkeypatch, shadow, root: Path, now: list[float], seconds: float) -> None:
+    """Make each lstat below *root* take *seconds* on the shadow module's own clock and Path."""
+
+    class _SlowPath(type(Path())):
+        def lstat(self):
+            if self.is_relative_to(root):
+                now[0] += seconds
+            return super().lstat()
+
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(shadow, "Path", _SlowPath)
+
+
+def test_shadow_linked_scan_charges_the_last_lstat(monkeypatch, tmp_path: Path) -> None:
+    # The only entry's lstat outlasts the allowance; no check follows it, so
+    # the scan must charge it before returning a source-free result.
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    external = tmp_path / "external-slow-lstat"
+    external.mkdir()
+    (external / "bg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images", external)
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
+    _slow_lstat_under(monkeypatch, shadow, external, [0.0], 5.0)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.complete is False
+    assert plan.skipped_links == (
+        {"path": "game/images", "reason": "linked_directory_uninspectable"},
+    )
+
+
+def test_shadow_linked_scan_charges_the_lstat_that_found_source(monkeypatch, tmp_path: Path) -> None:
+    # A link that returns early on source still spends the shared allowance.
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    scripts = tmp_path / "external-scripts"
+    scripts.mkdir()
+    (scripts / "extra.rpy").write_text("label extra:\n    return\n", encoding="utf-8")
+    images = tmp_path / "external-images"
+    images.mkdir()
+    (images / "bg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "a_scripts", scripts)
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "b_images", images)
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
+    _slow_lstat_under(monkeypatch, shadow, scripts, [0.0], 5.0)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.skipped_links == (
+        {"path": "game/a_scripts", "reason": "linked_directory_with_source"},
+        {"path": "game/b_images", "reason": "linked_directory_uninspectable"},
+    )
+
+
 def test_shadow_linked_directory_with_nested_link_is_uninspectable(
     monkeypatch, tmp_path: Path
 ) -> None:
