@@ -6,9 +6,11 @@ import contextlib
 import errno
 import os
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1772,23 +1774,74 @@ def test_every_import_failure_carries_an_empty_write_receipt(tmp_path: Path) -> 
     assert "files_touched" not in live.saves(str(tmp_path), "list_user", slot="1-1")
 
 
+def _module_os_without(monkeypatch, module, **overrides) -> None:
+    """Swap *module*'s own ``os`` for a copy with *overrides*; the real os stays as it is."""
+    import types
+
+    names = {name: value for name, value in vars(os).items() if name not in overrides}
+    names.update({name: value for name, value in overrides.items() if value is not None})
+    monkeypatch.setattr(module, "os", types.SimpleNamespace(**names))
+
+
+def test_a_session_root_must_exist_as_a_real_folder(tmp_path: Path, monkeypatch) -> None:
+    # On every OS: a missing root, a file, or a link/junction in the root's
+    # place is not a session root, so storage there counts as the player's.
+    import tempfile
+
+    import renforge.save_isolation as save_isolation
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root = tmp_path / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+    (tmp_path / "renforge-session-file").write_text("", encoding="utf-8")
+    assert save_isolation._session_root_is_ours(tmp_path / "renforge-session-file") is False
+
+    # A Windows junction reads as a folder with the reparse-point attribute.
+    class _Junction:
+        def lstat(self):
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o700,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                st_uid=root.lstat().st_uid,
+            )
+
+    assert save_isolation._session_root_is_ours(_Junction()) is False  # type: ignore[arg-type]
+
+    # Without getuid (Windows) the owner is not compared, but the rest still is.
+    _module_os_without(monkeypatch, save_isolation, getuid=None)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_linked_session_root_is_not_a_session_root(tmp_path: Path) -> None:
+    from renforge.save_isolation import _session_root_is_ours
+
+    real = tmp_path / "real"
+    real.mkdir()
+    linked = tmp_path / "renforge-session-linked"
+    linked.symlink_to(real, target_is_directory=True)
+    assert _session_root_is_ours(linked) is False
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
 def test_a_session_root_another_user_made_is_not_a_session_root(tmp_path: Path, monkeypatch) -> None:
     # The shared temp dir lets anyone make a renforge-session-* folder;
     # only one this user made, as mkdtemp does, is a session root.
     import tempfile
 
-    from renforge.save_isolation import path_in_session_root
+    import renforge.save_isolation as save_isolation
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     root = tmp_path / "renforge-session-x"
     (root / "saves").mkdir(parents=True)
-    assert path_in_session_root(root / "saves") is True
-    assert path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+    assert save_isolation.path_in_session_root(root / "saves") is True
 
     real_getuid = os.getuid
-    monkeypatch.setattr(os, "getuid", lambda: real_getuid() + 1)
-    assert path_in_session_root(root / "saves") is False
+    _module_os_without(monkeypatch, save_isolation, getuid=lambda: real_getuid() + 1)
+    assert save_isolation.path_in_session_root(root / "saves") is False
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")

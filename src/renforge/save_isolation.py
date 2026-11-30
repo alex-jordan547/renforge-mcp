@@ -445,9 +445,11 @@ def path_in_session_root(value: str | Path) -> bool:
     """True only for a path inside a session root this module creates.
 
     Session roots are ``tempfile.mkdtemp(prefix=SESSION_PREFIX)`` folders, so
-    nothing outside one is session-private. A path that cannot be resolved
-    is not either: callers deciding whether storage is isolated must treat an
-    unknown location as the player's.
+    nothing outside one is session-private. The root must exist as a real
+    folder and, on POSIX, belong to this user (see :func:`_session_root_is_ours`).
+    A path that cannot be resolved is not session-private either: callers
+    deciding whether storage is isolated must treat an unknown location as
+    the player's.
     """
     try:
         resolved = Path(value).expanduser().resolve()
@@ -461,19 +463,24 @@ def path_in_session_root(value: str | Path) -> bool:
 
 
 def _session_root_is_ours(root: Path) -> bool:
-    """On POSIX, a root another user made in the shared temp dir is not one.
+    """Whether *root* is a session root as ``mkdtemp`` makes one.
 
-    ``mkdtemp`` makes a session root as this user, so a root that is missing,
-    a link, not a folder, or someone else's fails closed. Windows keeps a
-    per-user temp dir and is not checked here.
+    On every OS it must be an existing folder, not a link or a Windows
+    junction (reparse point); a root that is missing, unreadable or anything
+    else fails closed. On POSIX it must also be this user's, since another
+    user may make a folder of that name in a shared temp dir. Windows keeps a
+    per-user temp dir, so the owner is not compared there.
     """
-    if not hasattr(os, "getuid"):
-        return True
     try:
         st = root.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    getuid = getattr(os, "getuid", None)
+    return getuid is None or st.st_uid == getuid()
 
 
 def path_is_host_home(value: str | Path, *, home: Path | None = None) -> bool:

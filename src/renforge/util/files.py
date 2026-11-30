@@ -610,6 +610,11 @@ def _ancestor_open_flags(read_flags: int) -> int:
 
 
 def _open_ancestor_posix(name: str, flags: int, read_flags: int, *, dir_fd: int | None = None) -> int:
+    """Open one chain component with *flags*, or with *read_flags* where they are refused.
+
+    *flags* may be the search-only flags of :func:`_ancestor_open_flags`.
+    Only ``EINVAL`` for those flags falls back; any other error is raised.
+    """
     try:
         return os.open(name, flags, dir_fd=dir_fd)
     except OSError as exc:

@@ -16,11 +16,14 @@ versioning.
   written, even after the clock moved backward.
 - A running game that reports a relative save location or HOME is never
   treated as isolated: the game resolves it from its own working directory.
-- On POSIX, a `renforge-session-*` folder in the temp dir counts as a
-  session root only if it exists and this user owns it, so a running game
-  using one another user made is not treated as isolated.
-- Save listing no longer reads `config.save_directory` from a script outside
-  the project that a linked `game/*.rpy` points to.
+- A `renforge-session-*` folder in the temp dir counts as a session root
+  only if it exists as a real folder (not a link or junction) and, on
+  POSIX, this user owns it, so a running game using one another user made
+  is not treated as isolated.
+- Save listing no longer reads `config.save_directory` through a linked
+  `game/*.rpy`; only scripts that are regular files in `game/` are read.
+- `import_host_slots` reads at most one name past the 1000-slot cap from a
+  `slots` iterable before refusing it.
 - A stop whose cleanup fails no longer lists a dangling link it left behind
   in `files_deleted`.
 - A stop that fails partway through removing the bridge files still lists
@@ -31,9 +34,9 @@ versioning.
   `files_touched`, not `game/<file>`.
 - A stop's `files_deleted` receipt also names the Live Editor asset
   directories it removed, after the files they held.
-- Listing or importing saves no longer fails when an ancestor of the save
-  folder can be traversed but not listed (POSIX); only the listed folder
-  itself needs read access.
+- No-follow file operations (save listing and import, atomic writes) no
+  longer fail when an ancestor folder can be traversed but not listed
+  (Linux); only the folder itself needs read access.
 
 ## [0.7.6] - 2026-11-18
 
