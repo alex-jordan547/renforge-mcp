@@ -92,5 +92,6 @@ def test_run_command_bounded_keeps_output_when_a_descendant_holds_the_pipes(
     # The capture is still incomplete, so the verdict stays honest.
     assert result.stdout_truncated is True
     assert result.stderr_truncated is True
-    # Both readers share one grace period and stop before the descendant exits.
-    assert elapsed < 2.5
+    # Both readers share one 1 s grace: about 1 s in all. Two separate joins (the
+    # old behaviour) take about 2 s, so the bound must stay below that.
+    assert elapsed < 1.8
