@@ -1403,6 +1403,16 @@ label start:
             time.sleep(0.25)
         return seen
 
+    def wait_for_dialogue(client, done):
+        """Poll the shown line until ``done(line)`` holds; return the last line seen."""
+        dialogue = None
+        for _ in range(40):
+            dialogue = client.get_state().get("dialogue")
+            if isinstance(dialogue, str) and done(dialogue):
+                break
+            time.sleep(0.25)
+        return dialogue
+
     with launch_with_bridge(sdk, RenpyProject(game), startup_timeout=120, editor=False,
                             savedir="temporary") as session:
         client = session.client
@@ -1431,14 +1441,12 @@ label start:
 
         client.advance()
         assert wait_for_progress(client, 2) == 2
+        # rf_progress is set just before the line is said: advance only once it shows.
+        second = wait_for_dialogue(client, lambda line: line == "Second line.")
+        assert second == "Second line.", second
         # extend shows the previous line plus its own text, on every engine.
         client.advance()
-        dialogue = None
-        for _ in range(40):
-            dialogue = client.get_state().get("dialogue")
-            if isinstance(dialogue, str) and dialogue.endswith(" And more."):
-                break
-            time.sleep(0.25)
+        dialogue = wait_for_dialogue(client, lambda line: line.endswith(" And more."))
         assert isinstance(dialogue, str) and dialogue.startswith("Second line.") and dialogue.endswith(" And more."), dialogue
 
         loaded = client.load_slot("shadow-a")
