@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import secrets
 import shutil
@@ -53,6 +54,11 @@ _EDITOR_SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh-CN")
 _EDITOR_CJK_LANGUAGES: frozenset[str] = frozenset({"zh-CN"})
 
 _BRIDGE_STARTUP_ERROR_PREFIX: str = "RENFORGE_BRIDGE_STARTUP_ERROR="
+STARTUP_TIMEOUT_ENV: str = "RENFORGE_STARTUP_TIMEOUT"
+# Launch runs in the background and a process that exits fails at once, so
+# this only bounds a game that hangs. The first run of a large game can spend
+# well over a minute building caches.
+DEFAULT_STARTUP_TIMEOUT: float = 180.0
 _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
     {
         "BRIDGE_MANIFEST_PUBLICATION_FAILED",
@@ -60,6 +66,19 @@ _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
         "BRIDGE_MANIFEST_IDENTITY_MISMATCH",
     }
 )
+
+
+def default_startup_timeout() -> float:
+    """Server-wide startup deadline: ``RENFORGE_STARTUP_TIMEOUT`` seconds, or 180.
+
+    A value that is not a finite positive number falls back to the default.
+    """
+    raw = os.environ.get(STARTUP_TIMEOUT_ENV, "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_STARTUP_TIMEOUT
+    return value if math.isfinite(value) and value > 0 else DEFAULT_STARTUP_TIMEOUT
 
 
 class _LockPathUnsafe(Exception):
@@ -911,10 +930,10 @@ def _launch_after_project_lock(
     project: RenpyProject,
     *,
     project_lock: ProjectBridgeLock,
+    startup_timeout: float,
     token: str | None = None,
     port: int = 0,
     warp: str | None = None,
-    startup_timeout: float = 90.0,
     cancel_event: threading.Event | None = None,
     extra_env: dict[str, str] | None = None,
     display: str = "auto",
@@ -1065,6 +1084,9 @@ def _launch_after_project_lock(
         env["RENFORGE_BRIDGE_SESSION_ID"] = session_id
         env["RENFORGE_BRIDGE_PROJECT_ROOT"] = str(project.root)
         env["RENFORGE_BRIDGE_PORT"] = str(port)
+        # A crash would open traceback.txt in the user's editor; RenForge
+        # reports it instead. A RENPY_EDIT_PY already set is kept.
+        env.setdefault("RENPY_EDIT_PY", str(Path(__file__).with_name("no_editor.py")))
         if editor_endpoint is not None:
             env.update(
                 _editor_environment(
@@ -1260,7 +1282,7 @@ def launch_with_bridge(
     token: str | None = None,
     port: int = 0,
     warp: str | None = None,
-    startup_timeout: float = 90.0,
+    startup_timeout: float | None = None,
     cancel_event: threading.Event | None = None,
     extra_env: dict[str, str] | None = None,
     display: str = "auto",
@@ -1273,8 +1295,13 @@ def launch_with_bridge(
     editor: bool = False,
     language: str | None = None,
 ) -> BridgeSession:
-    """Launch a bridge while exclusively owning this project's artifacts."""
+    """Launch a bridge while exclusively owning this project's artifacts.
+
+    ``startup_timeout=None`` reads ``RENFORGE_STARTUP_TIMEOUT``.
+    """
     language = normalize_language(language)
+    if startup_timeout is None:
+        startup_timeout = default_startup_timeout()
     project_lock = ProjectBridgeLock(project.root)
     project_lock.acquire()
     editor_coordinator: EditorCoordinator | None = None

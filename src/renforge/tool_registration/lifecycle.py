@@ -269,7 +269,7 @@ def build_wrappers(context):
         server-wide) to isolate saves, persistent data, preferences, and HOME in
         a disposable session folder. The ready payload includes ``session_id``
         and an ``isolation`` object. timeout controls the background startup
-        deadline, not the MCP call.
+        deadline, not the MCP call; 0 uses RENFORGE_STARTUP_TIMEOUT (180 s).
         ``language`` sets ``RENPY_LANGUAGE`` for a fresh game process. Ren'Py
         persists it as ``preferences.language``, so this overrides the stored
         preference, not just one session; for verification use

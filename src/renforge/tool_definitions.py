@@ -338,7 +338,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "directories, explicit HOME paths, and existing user files are not deleted."
             ),
             "timeout": (
-                "Ren'Py background startup deadline in seconds (0 uses the launcher default). This does not control the MCP "
+                "Ren'Py background startup deadline in seconds (0 uses the server's RENFORGE_STARTUP_TIMEOUT, default "
+                "180). This does not control the MCP "
                 "response wait; poll `renforge_launch_status` after a `starting` result."
             ),
         },
