@@ -1144,7 +1144,7 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
     ``~/.renpy/<game>/persistent`` and ``game/saves/persistent``. The command
     gets a disposable HOME, one disposable save location (reapplied before
     persistent data loads, whatever the game's ``python early`` sets) and a
-    disposable ``RENPY_MULTIPERSISTENT``, all removed when the block exits. Callers that need their own
+    disposable ``RENPY_PATH_TO_SAVES`` and ``RENPY_MULTIPERSISTENT``, all removed when the block exits. Callers that need their own
     ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
     """
     with tempfile.TemporaryDirectory(prefix="renforge-tool-", ignore_cleanup_errors=True) as root:
@@ -1158,6 +1158,9 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
         saves.mkdir()
         env = _home_environ(home, host_env=None)
         env["RENFORGE_SAVEDIR"] = str(saves)
+        # Ren'Py roots its save folder and its save tokens here when set, so an
+        # inherited host value would send token writes to the player's location.
+        env["RENPY_PATH_TO_SAVES"] = str(saves)
         # MultiPersistent prefers this over HOME, so an inherited host value
         # would reach the player's shared data.
         multipersistent = base / "multipersistent"

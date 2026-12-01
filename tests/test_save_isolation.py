@@ -1787,6 +1787,18 @@ def test_renpy_tool_environment_overrides_an_inherited_multipersistent(monkeypat
     assert not mp.exists()
 
 
+def test_renpy_tool_environment_overrides_an_inherited_path_to_saves(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py roots saves and save tokens at RENPY_PATH_TO_SAVES; a host value would reach the player's."""
+    host = tmp_path / "host-saves"
+    monkeypatch.setenv("RENPY_PATH_TO_SAVES", str(host))
+    with renpy_tool_environment() as env:
+        saves = Path(env["RENPY_PATH_TO_SAVES"])
+        assert saves != host
+        assert saves == Path(env["RENFORGE_SAVEDIR"])
+        assert saves.is_dir()
+    assert not saves.exists()
+
+
 def test_the_tool_saves_adapter_reapplies_the_savedir_before_persistent_loads() -> None:
     """A game's ``python early`` may set config.savedir after the adapter ran, before persistent.init()."""
     import types
