@@ -11,32 +11,17 @@ versioning.
 
 ### Fixed
 
-- The activity journal keeps an entry whose receipt holds an undecodable
-  path past the first 32, and pruning never deletes the sidecar just
-  written, even after the clock moved backward.
-- A running game that reports a relative save location or HOME is never
-  treated as isolated: the game resolves it from its own working directory.
-- A `renforge-session-*` folder in the temp dir counts as a session root
-  only if it exists as a real folder (not a link or junction) and, on
-  POSIX, this user owns it, so a running game using one another user made
-  is not treated as isolated.
-- Save listing no longer reads `config.save_directory` through a linked
-  `game/*.rpy`; only scripts that are regular files in `game/` are read.
-- `import_host_slots` reads at most one name past the 1000-slot cap from a
-  `slots` iterable before refusing it.
-- A stop whose cleanup fails no longer lists a dangling link it left behind
-  in `files_deleted`.
-- A stop that fails partway through removing the bridge files still lists
-  the ones it deleted in `files_deleted`.
-- `renforge_launch_status` drops a launch's language-mismatch message once
-  the game reports the requested language.
-- A Live Editor save of a file under `game/game/` names that file in
-  `files_touched`, not `game/<file>`.
-- A stop's `files_deleted` receipt also names the Live Editor asset
-  directories it removed, after the files they held.
-- No-follow file operations (save listing and import, atomic writes) no
-  longer fail when an ancestor folder can be traversed but not listed
-  (Linux); only the folder itself needs read access.
+- A running game is never treated as isolated when it reports a relative save
+  location or HOME, or uses a `renforge-session-*` folder that is a link or
+  (on POSIX) belongs to another user.
+- Save listing reads `config.save_directory` only from regular scripts in
+  `game/`, and save import stops reading a `slots` list one name past the cap.
+- Stop and Live Editor receipts name exactly the files deleted or written,
+  including after a failed cleanup and for files under `game/game/`.
+- No-follow file operations work under an ancestor folder that can be
+  traversed but not listed (Linux).
+- The activity journal keeps its entries and sidecar in two edge cases, and
+  `renforge_launch_status` drops a language-mismatch message once it is fixed.
 
 ## [0.7.6] - 2026-11-18
 
