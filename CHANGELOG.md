@@ -9,28 +9,17 @@ versioning.
 
 ### Changed
 
-- `renforge_validate`: a failed result that used zero-byte media placeholders
-  carries a `hint` naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is
-  already set. When cleanup fails after lint has finished,
-  `SHADOW_CLEANUP_FAILED` carries the lint verdict in `details.lint`.
+- A failed `renforge_validate` that used zero-byte media placeholders carries
+  a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 
 ### Fixed
 
-- A shadow lint (`renforge_validate`, the Live Editor gate) whose shadow
-  folder already exists fails without deleting that folder.
-- A shadow lint that fails and then cannot remove its shadow reports the
-  lint error, with `cleanup_error` in its details, not `SHADOW_CLEANUP_FAILED`.
-- A linked directory under `game/` holding an orphan `.rpyc`/`.rpymc` or a
-  `*_ren.py` script makes the shadow incomplete (`linked_directory_with_source`)
-  instead of being skipped or replaced by an empty placeholder.
-- On Windows a `renforge_validate` `staged` key spelled `Game/...` names the
-  project's `game/` file, as `game/...` does, not a nested `game/game/` one.
-- The shadow's linked-directory scans share one 50,000-entry, 5-second
-  budget, so many links (even to one folder) no longer multiply the scan
-  time; a link scanned after it runs out is `linked_directory_uninspectable`.
-- A bounded command (shadow lint) whose descendant keeps its pipes open
-  keeps the output already printed, and waits one 5-second grace for both
-  streams instead of 5 seconds each. The capture is still marked truncated.
+- Shadow lint never deletes a shadow folder it did not create, keeps the lint
+  verdict when its cleanup fails, and treats a linked folder under `game/`
+  that holds compiled or `_ren.py` scripts as incomplete instead of skipping it.
+- Linked-directory scans share one time and entry budget per shadow, and a
+  lint whose child process keeps the pipes open keeps its output.
+- On Windows a `staged` key spelled `Game/...` names the project's `game/` file.
 
 ## [0.7.6] - 2026-11-18
 
