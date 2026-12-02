@@ -4929,17 +4929,33 @@ def _record_business(running_bridge, monkeypatch):
     return emitted
 
 
+class _CaughtSignals(list):
+    """Signals the stand-in main loop took; ``wait`` blocks until one is recorded."""
+
+    def __init__(self):
+        super().__init__()
+        self.recorded = threading.Event()
+
+    def wait(self, timeout: float = 2.0) -> bool:
+        return self.recorded.wait(timeout)
+
+
 def _catch_engine_signal(running_bridge, monkeypatch, signal):
-    """Let the stand-in main loop take ``signal`` the way Ren'Py's context loop would."""
+    """Let the stand-in main loop take ``signal`` the way Ren'Py's context loop would.
+
+    The drain answers the request before it re-raises, so a test waits on the
+    returned list before counting what was caught.
+    """
     globs = running_bridge.globs
     drain = globs["renforge_drain_bridge"]
-    caught = []
+    caught = _CaughtSignals()
 
     def drain_until_signal():
         try:
             drain()
         except signal as exc:
             caught.append(exc)
+            caught.recorded.set()
 
     monkeypatch.setitem(globs, "renforge_drain_bridge", drain_until_signal)
     return caught
@@ -5050,6 +5066,7 @@ def test_ren_py_8_5_signals_outside_renpy_game_reach_the_engine_with_a_reply(run
     reply = running_bridge.client.request("click_element", {"text": "Back"})
 
     assert reply == {"ok": True, "ended_interaction": True}
+    assert caught.wait(2.0)
     assert len(caught) == 1
 
 
@@ -5067,6 +5084,7 @@ def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(r
     reply = running_bridge.client.request("click_element", {"text": "Back"})
 
     assert reply == {"error": "Stop: shutting down"}
+    assert caught.wait(2.0)
     assert len(caught) == 1
 
 
