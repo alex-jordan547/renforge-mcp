@@ -5017,9 +5017,10 @@ def test_an_inline_load_restart_keeps_the_rescan_warning(running_bridge, monkeyp
 
 
 @pytest.mark.parametrize("name", ["RestartContext", "RestartTopContext", "FullRestartException",
-                                  "UtterRestartException", "QuitException"])
+                                  "UtterRestartException", "QuitException",
+                                  "JumpOutException", "EndReplay"])
 def test_engine_restart_and_quit_signals_are_control_flow(running_bridge, monkeypatch, name):
-    """A restart or quit raised inside a request reaches the engine; it is not an error."""
+    """A restart, quit, Start() or End Replay raised inside a request reaches the engine; it is not an error."""
     signal = type(name, (Exception,), {})
     monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(**{name: signal}), raising=False)
     is_control_flow = running_bridge.globs["_renforge_is_script_control_flow"]

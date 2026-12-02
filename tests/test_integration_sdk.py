@@ -1453,3 +1453,71 @@ label start:
         assert loaded["ok"] is True, loaded
         assert wait_for_progress(client, 1) == 1
         assert client.ping().get("pong") is True
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_the_main_menu_start_button_starts_the_game(sdk, tmp_path: Path) -> None:
+    """Clicking a main menu's Start starts the game, then saves and loads, on any 8.x.
+
+    ``Start()`` leaves the main menu's context by raising, so the click has to
+    reach the engine rather than come back as an error.
+    """
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    root = tmp_path / "menu_game"
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text(_MINIMAL_SCREENS.replace("label main_menu:\n    return\n", "") + """
+# gui.init() installs Ren'Py's screen-based main menu, as the GUI template does.
+init -2 python:
+    gui.init(800, 600)
+
+screen main_menu():
+    vbox:
+        textbutton "Start" action Start()
+        textbutton "Quit" action Quit(confirm=False)
+
+default rf_progress = 0
+
+label start:
+    $ rf_progress = 1
+    "First line."
+    $ rf_progress = 2
+    "Second line."
+    return
+""", encoding="utf-8")
+
+    def wait_for(read, value):
+        seen = None
+        for _ in range(60):
+            try:
+                seen = read()
+            except Exception:  # not defined yet, or the engine is restarting
+                seen = None
+            if seen == value:
+                break
+            time.sleep(0.25)
+        return seen
+
+    def labels(client):
+        return [element.get("text") for element in client.list_ui_elements()]
+
+    with launch_with_bridge(sdk, RenpyProject(root), startup_timeout=120, editor=False,
+                            savedir="temporary") as session:
+        client = session.client
+        assert wait_for(lambda: "Start" in labels(client), True), labels(client)
+        assert client.get_var("rf_progress") == 0
+
+        clicked = client.click_element(text="Start", exact=True)
+        assert clicked.get("ok") is True, clicked
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+        assert wait_for(lambda: client.get_state().get("dialogue"), "First line.") == "First line."
+        assert client.get_state()["current_label"] == "start"
+
+        saved = client.save_slot("menu-a")
+        assert saved["ok"] is True, saved
+        client.advance()
+        assert wait_for(lambda: client.get_state().get("dialogue"), "Second line.") == "Second line."
+        loaded = client.load_slot("menu-a")
+        assert loaded["ok"] is True, loaded
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1

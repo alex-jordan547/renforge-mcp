@@ -1786,15 +1786,16 @@ init python:
         returns a value raises EndInteraction. The drain runs on the main
         thread inside `ui.interact`, so these have to reach the context loop;
         caught there, a working button becomes a silent no-op reported as an
-        error. Ren'Py's restart and quit signals count too: a load, restart,
-        or quit performed inside a request must reach the engine.
+        error. `Start()` and End Replay leave their context the same way, and
+        Ren'Py's restart and quit signals count too: a load, restart, or quit
+        performed inside a request must reach the engine.
         """
         if _renforge_is_end_interaction(exc):
             return True
         game = getattr(renpy, "game", None)
         # Loading, restarting, and quitting work by raising these. Before 8.2
         # there is no invoke_in_main_thread, so a load runs inside the drain.
-        for name in ("JumpException", "CallException",
+        for name in ("JumpException", "CallException", "JumpOutException", "EndReplay",
                      "RestartContext", "RestartTopContext", "FullRestartException",
                      "UtterRestartException", "QuitException"):
             signal = getattr(game, name, None)
