@@ -1457,10 +1457,11 @@ label start:
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
 def test_live_the_main_menu_start_button_starts_the_game(sdk, tmp_path: Path) -> None:
-    """Clicking a main menu's Start starts the game, then saves and loads, on any 8.x.
+    """Clicking a main menu's Start starts the game, Back rolls it back, then it saves and loads, on any 8.x.
 
-    ``Start()`` leaves the main menu's context by raising, so the click has to
-    reach the engine rather than come back as an error.
+    ``Start()`` leaves the main menu's context by raising, and ``Rollback()``
+    raises too (a BaseException on 8.5), so each click has to reach the engine
+    and still get its reply.
     """
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
@@ -1476,6 +1477,12 @@ screen main_menu():
     vbox:
         textbutton "Start" action Start()
         textbutton "Quit" action Quit(confirm=False)
+
+screen rf_quick_menu():
+    textbutton "Back" action Rollback() yalign 1.0
+
+init python:
+    config.overlay_screens.append("rf_quick_menu")
 
 default rf_progress = 0
 
@@ -1513,6 +1520,16 @@ label start:
         assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
         assert wait_for(lambda: client.get_state().get("dialogue"), "First line.") == "First line."
         assert client.get_state()["current_label"] == "start"
+
+        client.advance()
+        assert wait_for(lambda: client.get_state().get("dialogue"), "Second line.") == "Second line."
+        # Back is shown once there is a line to roll back to; the line is
+        # recorded before the frame that shows it is drawn.
+        assert wait_for(lambda: "Back" in labels(client), True), labels(client)
+        back = client.click_element(text="Back", exact=True)
+        assert back.get("ok") is True, back
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+        assert wait_for(lambda: client.get_state().get("dialogue"), "First line.") == "First line."
 
         saved = client.save_slot("menu-a")
         assert saved["ok"] is True, saved

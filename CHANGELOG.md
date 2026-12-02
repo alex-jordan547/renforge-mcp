@@ -15,7 +15,7 @@ versioning.
   '_thread.lock' object".
 - A game whose store shadows a builtin or one of the bridge's imports (such as
   `define id = Character(...)`) no longer breaks the bridge.
-- Start, Quit, Load, Main Menu, and End Replay buttons clicked through
+- Start, Back, Quit, Load, Main Menu, and End Replay buttons clicked through
   `renforge_click_element` or `renforge_click_at`, and
   `renforge_saves(action="load")` on Ren'Py 8.0 and 8.1, reach the engine
   instead of reporting an error.

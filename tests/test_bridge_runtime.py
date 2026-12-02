@@ -5028,6 +5028,48 @@ def test_engine_restart_and_quit_signals_are_control_flow(running_bridge, monkey
     assert is_control_flow(RuntimeError("boom")) is False
 
 
+@pytest.mark.parametrize("module,name", [("renpy.execution", "RestartContext"),
+                                         ("renpy.execution", "RestartTopContext"),
+                                         ("renpy.rollback", "RollbackException"),
+                                         ("renpy.rollback", "UnfreezeException")])
+def test_ren_py_8_5_signals_outside_renpy_game_reach_the_engine_with_a_reply(running_bridge, monkeypatch,
+                                                                             module, name):
+    """8.5 raises these from renpy.execution and renpy.rollback, as BaseException; a click still gets its reply."""
+    import sys
+
+    signal = type(name, (BaseException,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(), raising=False)
+    monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(**{name: signal}))
+    assert running_bridge.globs["_renforge_is_script_control_flow"](signal()) is True
+    caught = _catch_engine_signal(running_bridge, monkeypatch, signal)
+
+    def click(payload):
+        raise signal()
+
+    monkeypatch.setitem(running_bridge.globs["_RENFORGE_HANDLERS"], "click_element", click)
+    reply = running_bridge.client.request("click_element", {"text": "Back"})
+
+    assert reply == {"ok": True, "ended_interaction": True}
+    assert len(caught) == 1
+
+
+def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(running_bridge, monkeypatch):
+    """SystemExit and the like are not swallowed, but the request still gets a reply."""
+    class Stop(BaseException):
+        pass
+
+    caught = _catch_engine_signal(running_bridge, monkeypatch, Stop)
+
+    def click(payload):
+        raise Stop("shutting down")
+
+    monkeypatch.setitem(running_bridge.globs["_RENFORGE_HANDLERS"], "click_element", click)
+    reply = running_bridge.client.request("click_element", {"text": "Back"})
+
+    assert reply == {"error": "Stop: shutting down"}
+    assert len(caught) == 1
+
+
 def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     renpy.can_load = lambda slot: True

@@ -1792,15 +1792,21 @@ init python:
         """
         if _renforge_is_end_interaction(exc):
             return True
-        game = getattr(renpy, "game", None)
         # Loading, restarting, and quitting work by raising these. Before 8.2
         # there is no invoke_in_main_thread, so a load runs inside the drain.
+        # Ren'Py 8.5 raises its restart, rollback and load signals from
+        # renpy.execution and renpy.rollback instead, as BaseException. (The
+        # store's renpy.rollback is the rollback() function, not the module.)
+        modules = (getattr(renpy, "game", None), sys.modules.get("renpy.execution"),
+                   sys.modules.get("renpy.rollback"))
         for name in ("JumpException", "CallException", "JumpOutException", "EndReplay",
                      "RestartContext", "RestartTopContext", "FullRestartException",
-                     "UtterRestartException", "QuitException"):
-            signal = getattr(game, name, None)
-            if isinstance(signal, type) and isinstance(exc, signal):
-                return True
+                     "UtterRestartException", "QuitException",
+                     "RollbackException", "UnfreezeException"):
+            for module in modules:
+                signal = getattr(module, name, None)
+                if isinstance(signal, type) and isinstance(exc, signal):
+                    return True
         return False
 
 
@@ -3479,7 +3485,13 @@ init python:
             bridge.prev_history_index = history
 
     def renforge_drain_bridge():
-        # Runs on the MAIN thread via config.periodic_callbacks.
+        """Run queued requests on the MAIN thread (a config.periodic_callbacks entry).
+
+        Every request gets a reply. A script control-flow signal a request
+        raises (see _renforge_is_script_control_flow) is answered as success
+        and re-raised to the engine; any other BaseException is answered as an
+        error and re-raised too.
+        """
         bridge = _renforge_runtime.bridge
         if bridge is None:
             return
@@ -3522,7 +3534,7 @@ init python:
                         result = builtins.dict(result)
                         result.setdefault("interaction_id", explicit_correlation)
                     req.result = result
-            except Exception as exc:
+            except BaseException as exc:
                 if _renforge_is_script_control_flow(exc):
                     preserved_result = getattr(exc, "renforge_result", None)
                     if isinstance(preserved_result, builtins.dict):
@@ -3536,6 +3548,9 @@ init python:
                     propagate = exc
                 else:
                     req.error = "%s: %s" % (type(exc).__name__, exc)
+                    if not isinstance(exc, Exception):
+                        # SystemExit and the like: answer, then let it through.
+                        propagate = exc
             finally:
                 bridge.current_correlation_id = None
                 _renforge_reset_testmouse_state()
