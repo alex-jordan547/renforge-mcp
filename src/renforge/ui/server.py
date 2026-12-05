@@ -23,6 +23,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from .. import session_registry
 from ..bridge.launcher import normalize_language
 from ..launch_env import LaunchError
+from ..runtime_paths import autopilot_progress_path, legacy_project_state_path
 from ..tools import live
 from ..tools import project_ops
 from ..lint import run_lint
@@ -71,7 +72,9 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _read_autopilot(project_root: Path) -> dict[str, Any]:
-    path = project_root / ".renforge" / "autopilot.json"
+    path = autopilot_progress_path(project_root)
+    if not path.exists():
+        path = legacy_project_state_path(project_root, "autopilot.json")
     if not path.exists():
         return {"ok": False, "error": "coverage file not found"}
     try:

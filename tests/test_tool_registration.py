@@ -3,6 +3,7 @@ import inspect
 import json
 from pathlib import Path
 
+from renforge.runtime_paths import activity_log_path
 from renforge.server import create_app
 from renforge.tool_definitions import TOOL_DEFINITIONS
 from renforge.tool_registration import DOMAIN_MODULES
@@ -447,7 +448,7 @@ def test_validate_does_not_log_staged_source_text(monkeypatch, tmp_path) -> None
     )
 
     assert result["ok"] is True, result
-    activity = (project / ".renforge" / "activity.jsonl").read_text(encoding="utf-8")
+    activity = activity_log_path(project).read_text(encoding="utf-8")
     assert secret not in activity
     assert "script.rpy" in activity
 

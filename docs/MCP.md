@@ -175,7 +175,7 @@ modes are removed; import selected save slots explicitly instead.
 
 This is game-state isolation for ordinary Ren'Py operations. It adds no OS
 sandbox, namespace, mount, network restriction, or arbitrary-Python containment.
-Project source, bytecode, caches, and logs still use the project directory.
+Project source, Ren'Py bytecode, game caches, and game logs still use the project directory. RenForge runtime logs and other runtime files use `RENFORGE_RUNTIME_DIR` (see [Runtime state and project-local state](#runtime-state-and-project-local-state)).
 
 ### Recipe 1 — isolated session
 
@@ -477,7 +477,7 @@ renforge_list_ui_elements(project_path)
 renforge_get_ui_element_bounds(project_path, element_id=id)
   -> focus_bounds, painted_bounds (idle), state="idle"
 renforge_capture_screenshot(project_path, name="idle")
-  -> path under .renforge/captures/   # invalidates the previous frame_id
+  -> path in the per-project runtime captures/ directory   # invalidates the previous frame_id
 renforge_list_ui_elements(project_path)
   -> fresh frame_id
 renforge_hover_element(project_path, element_id=id, expected_frame_id=frame_id)
@@ -538,7 +538,7 @@ guards: each capture hashes a new frame.
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
 | `renforge_click_at` | Click `logical` or `screenshot` coordinates, with `expected_frame_id` and `expected_state` guards. |
 | `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. |
-| `renforge_capture_screenshot` | Persist the current frame as a named PNG under `<project>/.renforge/captures/` and return `path`, `relative_path`, SHA-256, and dimensions for later diff/translation tools. |
+| `renforge_capture_screenshot` | Persist the current frame as a named PNG under the per-project runtime `captures/` directory and return its absolute `path`, runtime-relative `relative_path`, SHA-256, and dimensions for later diff/translation tools. |
 | `renforge_estimate_translation` | Estimate `dx`/`dy` between two saved PNGs with Pillow, returning `confidence`, `support`, and explicit unavailability when the measure is ambiguous. Search work is bounded; use a tighter region or lower `max_shift` when needed. |
 | `renforge_find_image_on_screen` | Locate a local PNG template in the current frame and return confidence, bounds, center, and frame guard. |
 | `renforge_get_displayable_bounds` | Report the logical bounds and center where a shown image tag was rendered. |
@@ -663,9 +663,7 @@ launcher discovered inside the project being validated: a project-controlled
 fake SDK must not become executable code. Linting is not a sandbox: like
 `renforge_launch`, `renpy lint` executes the project's `init python` blocks with
 the current user's privileges, so validating a project you would not run runs
-its code. The shadow isolates writes, not execution. Project sources are unchanged, but runtime state may be created:
-`RenpyProject` initialization can create `.renforge/`, and the tool wrapper
-appends `.renforge/activity.jsonl`. Errors use the standard tool shape:
+its code. The shadow isolates writes, not execution. Project sources are unchanged, but a tool call can write runtime activity data outside the project. Project-local state is created only by the operations that need it. Errors use the standard tool shape:
 `ok=false` with a string `error` and top-level `code`/`details`.
 
 ## Writes and safety
@@ -679,9 +677,8 @@ These tools change game or project state: `renforge_launch`, `renforge_jump`,
 `renforge_distribute`.
 
 `renforge_validate` does not publish to project sources: it builds a temporary
-clean shadow and never records an editor transaction, but runtime state and the
-SDK cache may be created (`.renforge/`, including the wrapper's
-`.renforge/activity.jsonl`, and the downloaded SDK cache). This guarantee covers
+clean shadow and never records an editor transaction, but runtime activity data
+and a downloaded SDK cache may be created outside the project. This guarantee covers
 RenForge, not the project's own code: lint executes `init python` with the
 caller's privileges, so a project that writes an absolute path can still
 change files.
@@ -726,7 +723,8 @@ return `files_deleted`. A cleanup that fails part-way still lists the paths that
 are actually gone, and `failed` names the resource it could not finish. Paths inside the project are project-relative POSIX
 (for example `game/screens.rpy`, `game/tl/french`, or `dialogue.txt`); paths
 outside the project (an external build destination or Ren'Py's savedir) stay
-absolute. A tool that cannot enumerate its outputs — `renforge_launch`, lint
+absolute. Named screenshots are the exception: `files_touched` uses the same
+runtime-relative `captures/...` path as the screenshot `relative_path`. A tool that cannot enumerate its outputs — `renforge_launch`, lint
 analysis, a failed build or translation, or a build that used Ren'Py's default
 destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
@@ -738,21 +736,48 @@ session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.
 Because that directory is outside the project, its receipt path is absolute and
-can contain the user's home directory; the journal is 0600 and project-local.
+can contain the user's home directory; the journal is 0600 in the per-project
+runtime directory.
 
-Each `.renforge/activity.jsonl` entry carries `files_touched_recorded` and
+Each per-project runtime `activity.jsonl` entry carries `files_touched_recorded` and
 `files_deleted_recorded` (true only when the result supplied a non-null
 explicit list) plus `files_touched_truncated` (true when only a compact list is
 stored). Entries keep at most 32 paths, and a path longer than 512 characters
 counts as truncated. On truncation the full lists are spilled to
-`files_touched_file` — a 0600 JSON sidecar under `.renforge/activity-files/`
-shaped `{"files_touched": [...], "files_deleted": [...]}` with the same path
-base rules. Only the newest 200 sidecars and at most 50 MiB are kept; older
+`files_touched_file` — an absolute path to a 0600 JSON sidecar under the
+per-project runtime `activity-files/` directory, shaped
+`{"files_touched": [...], "files_deleted": [...]}` with the same path base rules. Only the newest 200 sidecars and at most 50 MiB are kept; older
 ones are pruned after each write, the newest receipt is always kept, and files
 that do not match the sidecar name pattern are never touched. If the sidecar
 cannot be written safely, the compact entry is
 still recorded and `files_touched_file` is omitted. On overflow, verbose params
 and result details are dropped first, never the write receipt.
+
+### Runtime state and project-local state
+
+`RENFORGE_RUNTIME_DIR` overrides RenForge's per-user runtime root. When unset,
+the root uses the same platform defaults as the dashboard registry. Runtime
+files are separated by a hash of the canonical project path under
+`projects/`, so project names are not exposed in the directory layout.
+
+These files are written outside the project: the activity journal and its
+`activity-files/` sidecars, Autopilot progress (`autopilot.json`), and named
+screenshots (`captures/*.png`). The screenshot `path` is absolute;
+`relative_path` is relative to that project's runtime directory (for example,
+`captures/shot.png`). Pass the absolute `path` to diff and translation tools.
+Existing copies of these files under `.renforge/` are
+left untouched. The dashboard reads legacy activity and Autopilot files for
+compatibility, but new writes go only to the runtime directory.
+
+The following state remains project-local by design:
+
+- `.renforge/control/` — the in-game bridge discovers its control directory
+  from `project_root`.
+- `.renforge/editor-transactions/` and shadow copies — transaction replacement
+  requires the source and destination to be on the same volume.
+- `.renforge/scenes/` — scene snapshots are intentional regression baselines
+  that projects may commit.
+- `.renforge/policy.json` — user-authored project configuration.
 
 Recommended practices:
 

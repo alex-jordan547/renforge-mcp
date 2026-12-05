@@ -50,7 +50,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Auto-play branches by stopping any current manual session and launching a fresh session for every replay. It writes incremental progress to `.renforge/autopilot.json` and may download/cache the required SDK. Best for broad checks; not deterministic and potentially expensive.",
+    "description": "Auto-play branches by stopping any current manual session and launching a fresh session for every replay. It writes incremental progress to the per-project runtime `autopilot.json` and may download/cache the required SDK. Best for broad checks; not deterministic and potentially expensive.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -82,7 +82,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Persist the current frame under `.renforge/captures/` and return the output path plus hash. This writes disk and may overwrite an existing name.",
+    "description": "Persist the current frame under the per-project runtime `captures/` directory and return the output path plus hash. This writes disk and may overwrite an existing name.",
     "parameters": {
       "additionalProperties": false,
       "properties": {

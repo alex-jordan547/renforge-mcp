@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from renforge.runtime_paths import activity_log_path
 from renforge.save_isolation import (
     agent_session_id,
     apply_launch_isolation_defaults,
@@ -1626,7 +1627,7 @@ def test_import_receipt_reaches_the_activity_journal(
 
     assert result["ok"] is True
     assert result["files_touched"] == [str(dest / "1-1-LT1.save")]
-    lines = (project / ".renforge" / "activity.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = activity_log_path(project).read_text(encoding="utf-8").splitlines()
     entry = json.loads(lines[-1])
     assert entry["name"] == "renforge_saves"
     assert entry["files_touched_recorded"] is True

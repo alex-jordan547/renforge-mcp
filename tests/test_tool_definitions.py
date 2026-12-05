@@ -440,7 +440,7 @@ def test_catalog_states_exact_runtime_and_filesystem_contracts() -> None:
 
     autopilot = definitions["renforge_autopilot"].description.lower()
     assert "fresh session" in autopilot
-    assert ".renforge/autopilot.json" in autopilot
+    assert "per-project runtime" in autopilot and "autopilot.json" in autopilot
     assert "current state" not in autopilot
 
     web_build = definitions["renforge_web_build"].description.lower()

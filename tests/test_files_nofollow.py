@@ -50,25 +50,31 @@ def test_write_project_capture_does_not_follow_dir_swapped_after_validation(
     monkeypatch, tmp_path: Path
 ) -> None:
     from renforge import captures as capmod
+    from renforge.runtime_paths import captures_dir
+    from renforge.util.files import PrivatePathError
 
     project = tmp_path / "game"
     project.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    real_ensure = capmod.ensure_nofollow_directory
+    capture_dir = captures_dir(project)
+    real_ensure = capmod.ensure_private_directory
 
     def swap_after_validation(path: Path) -> Path:
         result = real_ensure(path)
-        swapped = Path(result)
-        for child in swapped.iterdir():
-            child.unlink()
-        swapped.rmdir()
-        swapped.symlink_to(outside, target_is_directory=True)
+        if Path(path) == capture_dir:
+            moved = capture_dir.with_name(capture_dir.name + "-saved")
+            capture_dir.rename(moved)
+            try:
+                capture_dir.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                moved.rename(capture_dir)
+                pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(capmod, "ensure_nofollow_directory", swap_after_validation)
+    monkeypatch.setattr(capmod, "ensure_private_directory", swap_after_validation)
 
-    with pytest.raises((OSError, ValueError)):
+    with pytest.raises((OSError, ValueError, PrivatePathError)):
         write_project_capture(project, "frame", b"png-bytes")
 
     assert list(outside.iterdir()) == []
@@ -79,23 +85,31 @@ def test_write_project_capture_does_not_follow_ancestor_swapped_after_validation
     monkeypatch, tmp_path: Path
 ) -> None:
     from renforge import captures as capmod
+    from renforge.runtime_paths import project_runtime_dir
+    from renforge.util.files import PrivatePathError
 
     project = tmp_path / "game"
     project.mkdir()
     outside = tmp_path / "outside"
     (outside / "captures").mkdir(parents=True)
-    real_ensure = capmod.ensure_nofollow_directory
+    runtime_project = project_runtime_dir(project)
+    real_ensure = capmod.ensure_private_directory
 
     def swap_ancestor_after_validation(path: Path) -> Path:
         result = real_ensure(path)
-        renforge_dir = Path(result).parent
-        renforge_dir.rename(project / ".renforge-held")
-        renforge_dir.symlink_to(outside, target_is_directory=True)
+        if Path(path).parent == runtime_project:
+            moved = runtime_project.with_name(runtime_project.name + "-saved")
+            runtime_project.rename(moved)
+            try:
+                runtime_project.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                moved.rename(runtime_project)
+                pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(capmod, "ensure_nofollow_directory", swap_ancestor_after_validation)
+    monkeypatch.setattr(capmod, "ensure_private_directory", swap_ancestor_after_validation)
 
-    with pytest.raises((OSError, ValueError)):
+    with pytest.raises((OSError, ValueError, PrivatePathError)):
         write_project_capture(project, "frame", b"png-bytes")
 
     assert not (outside / "captures" / "frame.png").exists()

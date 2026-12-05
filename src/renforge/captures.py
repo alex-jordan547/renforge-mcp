@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .util import ensure_nofollow_directory, write_atomic
+from .runtime_paths import project_runtime_dir
+from .util import write_atomic
+from .util.files import ensure_private_directory
 
 CAPTURE_NAME_PATTERN = r"^[A-Za-z0-9_.-]{1,80}$"
 CAPTURE_NAME_FORBIDDEN = (".", "..")
@@ -28,11 +30,25 @@ def validate_capture_name(value: Any) -> str:
 
 
 def write_project_capture(project_path: str | Path, name: Any, data: bytes) -> tuple[Path, Path]:
-    project_root = Path(project_path).expanduser().resolve()
-    capture_dir = ensure_nofollow_directory(project_root / ".renforge" / "captures")
-    target = capture_dir / (validate_capture_name(name) + ".png")
-    write_atomic(target, data, follow_symlinks=False)
-    return project_root, target
+    filename = validate_capture_name(name) + ".png"
+    runtime_project_root = ensure_private_directory(project_runtime_dir(project_path))
+    capture_dir = ensure_private_directory(runtime_project_root / "captures")
+    target = capture_dir / filename
+    write_atomic(target, data, mode=0o600, follow_symlinks=False)
+    return runtime_project_root, target
 
 
-__all__ = ["CAPTURE_NAME_FORBIDDEN", "CAPTURE_NAME_PATTERN", "capture_name_json_schema", "validate_capture_name", "write_project_capture"]
+def relative_capture_path(project_path: str | Path, path: str | Path) -> str:
+    """Return a capture path relative to the project's runtime directory."""
+    runtime_project_root = project_runtime_dir(project_path)
+    return Path(path).expanduser().resolve().relative_to(runtime_project_root).as_posix()
+
+
+__all__ = [
+    "CAPTURE_NAME_FORBIDDEN",
+    "CAPTURE_NAME_PATTERN",
+    "capture_name_json_schema",
+    "relative_capture_path",
+    "validate_capture_name",
+    "write_project_capture",
+]

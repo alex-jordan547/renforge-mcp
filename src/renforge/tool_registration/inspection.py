@@ -301,10 +301,10 @@ def build_wrappers(context):
                 from ..image_ops import annotate_png
                 png = annotate_png(png, grid=grid, rulers=rulers,
                                    crosshair=(crosshair_x, crosshair_y) if crosshair_x >= 0 else None)
-            project_root, target = write_project_capture(project_path, name, png)
+            runtime_project_root, target = write_project_capture(project_path, name, png)
             with Image.open(BytesIO(png)) as image:
                 size = {"width": image.width, "height": image.height}
-            relative_path = target.relative_to(project_root).as_posix()
+            relative_path = target.relative_to(runtime_project_root).as_posix()
             return {"ok": True, "name": name, "path": str(target),
                     "relative_path": relative_path,
                     "files_touched": [relative_path],

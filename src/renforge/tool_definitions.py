@@ -1146,7 +1146,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_autopilot": ToolDefinition(
         description=(
             "Auto-play branches by stopping any current manual session and launching a fresh session for every replay. It writes "
-            "incremental progress to `.renforge/autopilot.json` and may download/cache the required SDK. Best for broad checks; "
+            "incremental progress to the per-project runtime `autopilot.json` and may download/cache the required SDK. Best for broad checks; "
             "not deterministic and potentially expensive."
         ),
         annotations=_ann(
@@ -1336,7 +1336,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_capture_screenshot": ToolDefinition(
         description=(
-            "Persist the current frame under `.renforge/captures/` and return the output path plus hash. This writes disk and may "
+            "Persist the current frame under the per-project runtime `captures/` directory and return the output path plus hash. This writes disk and may "
             "overwrite an existing name."
         ),
         annotations=_ann(
