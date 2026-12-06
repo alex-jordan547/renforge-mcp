@@ -16,6 +16,7 @@ from renforge.policy import (
     load_settings,
     redact_params,
 )
+from renforge.runtime_paths import activity_log_path
 from renforge.server import create_app
 
 
@@ -219,7 +220,7 @@ def test_denied_eval_never_reaches_implementation(monkeypatch, tmp_path) -> None
     assert payload["policy"]["risk"] == RISK_OPEN_WORLD
     assert "authorize=true" in payload["policy"]["next_step"]
 
-    activity = (tmp_path / ".renforge" / "activity.jsonl").read_text(encoding="utf-8")
+    activity = activity_log_path(tmp_path).read_text(encoding="utf-8")
     entry = json.loads(activity.strip().splitlines()[-1])
     assert entry["policy"]["decision"] == "deny"
     assert entry["params"]["expr"] == "[redacted]"

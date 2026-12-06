@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 import json
 from pathlib import Path
 from typing import Any
 
+from ..runtime_paths import state_path_candidates
 from .ws import WebSocketHub, build_ws_envelope
 
 
@@ -18,81 +18,83 @@ def _coerce_timestamp(value: Any) -> int | None:
         return None
 
 
+def _journal_paths(project_root: Path) -> tuple[Path, ...]:
+    """Return the runtime and legacy activity journals, runtime first."""
+    return state_path_candidates(project_root, "activity.jsonl")
+
+
+def _parse_line(raw: str) -> dict[str, Any] | None:
+    line = raw.strip()
+    if not line:
+        return None
+    try:
+        payload = json.loads(line)
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def read_recent_activity(project_root: Path, limit: int = 20) -> list[dict[str, Any]]:
-    path = project_root / ".renforge" / "activity.jsonl"
-    if limit <= 0 or not path.exists():
+    if limit <= 0:
         return []
 
-    events: deque[dict[str, Any]] = deque(maxlen=limit)
-
-    try:
-        with path.open("r", encoding="utf-8") as fp:
-            for raw in fp:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    payload = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-
-                timestamp = _coerce_timestamp(payload.get("ts"))
-                events.append(
-                    build_ws_envelope(
+    events: list[tuple[int, dict[str, Any]]] = []
+    for path in _journal_paths(project_root):
+        try:
+            with path.open("r", encoding="utf-8") as fp:
+                for raw in fp:
+                    payload = _parse_line(raw)
+                    if payload is None:
+                        continue
+                    envelope = build_ws_envelope(
                         kind="activity",
                         type="activity",
-                        timestamp=timestamp,
+                        timestamp=_coerce_timestamp(payload.get("ts")),
                         payload=payload,
                     )
-                )
-    except Exception:
-        return []
+                    events.append((int(envelope["timestamp"]), envelope))
+        except (OSError, UnicodeError):
+            continue
 
-    return list(events)
+    # Merge both journals before applying the bounded limit: an older process may
+    # have appended to the legacy journal after the runtime journal was written,
+    # so concatenating the files would drop the newest entries.
+    events.sort(key=lambda event: event[0])
+    return [envelope for _, envelope in events[-limit:]]
 
 
 async def tail_activity(project_root: Path, hub: WebSocketHub, stop_event: asyncio.Event) -> None:
-    path = project_root / ".renforge" / "activity.jsonl"
-    offset = 0
+    paths = _journal_paths(project_root)
+    offsets: dict[Path, int] = {path: 0 for path in paths}
 
     while not stop_event.is_set():
-        if not path.exists():
-            await asyncio.sleep(0.8)
-            continue
-
-        try:
-            size = path.stat().st_size
-            if size < offset:
-                offset = 0
-            with path.open("r", encoding="utf-8") as fp:
-                fp.seek(offset)
-                lines = fp.readlines()
-                offset = fp.tell()
-        except Exception:
-            await asyncio.sleep(0.8)
-            continue
-
-        for raw in lines:
-            line = raw.strip()
-            if not line:
-                continue
+        batches: list[list[dict[str, Any]]] = []
+        for path in paths:
             try:
-                raw_payload = json.loads(line)
-                if not isinstance(raw_payload, dict):
-                    continue
-                payload = dict(raw_payload)
+                if path.stat().st_size < offsets[path]:
+                    offsets[path] = 0
+                with path.open("r", encoding="utf-8") as fp:
+                    fp.seek(offsets[path])
+                    lines = fp.readlines()
+                    offsets[path] = fp.tell()
             except Exception:
                 continue
-            timestamp = int(payload.get("ts", 0) or 0)
-            await hub.broadcast(
-                build_ws_envelope(
-                    kind="activity",
-                    type="activity",
-                    timestamp=timestamp if timestamp else None,
-                    payload=payload,
+            payloads = [payload for payload in map(_parse_line, lines) if payload is not None]
+            if payloads:
+                batches.append(payloads)
+
+        # Watch the legacy journal as well, so a dashboard stays live while an
+        # older RenForge process still appends to the in-project file.
+        for payloads in batches:
+            for payload in payloads:
+                timestamp = int(payload.get("ts", 0) or 0)
+                await hub.broadcast(
+                    build_ws_envelope(
+                        kind="activity",
+                        type="activity",
+                        timestamp=timestamp if timestamp else None,
+                        payload=payload,
+                    )
                 )
-            )
 
         await asyncio.sleep(0.4)

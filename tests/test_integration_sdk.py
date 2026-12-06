@@ -740,7 +740,7 @@ def test_live_imagebutton_hover_bounds_and_capture(sdk, demo_copy: Path) -> None
       the ImageButton action (no click).
     - ``get_ui_element_bounds`` reaches ``renpy.render_to_surface`` and returns
       alpha-painted bounds smaller than the focus rectangle.
-    - bridge screenshots can be persisted under ``.renforge/captures/``.
+    - bridge screenshots can be persisted under the per-project runtime ``captures/`` directory.
 
     The idle→hover repaint and painted-bounds translation on real frames are covered
     by :func:`test_live_imagebutton_idle_hover_pipeline`.

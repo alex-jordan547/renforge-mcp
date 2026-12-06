@@ -56,8 +56,8 @@ class RenpyProject:
     """Represents a Ren'Py project directory."""
 
     root: Path
-    # Read-only callers (validation) must not add state to the project tree.
-    create_cache: bool = field(default=True, compare=False, repr=False)
+    # Project-local cache creation is opt-in; most runtime state lives elsewhere.
+    create_cache: bool = field(default=False, compare=False, repr=False)
     game_dir: Path = field(init=False)
     cache_dir: Path = field(init=False)
 

@@ -8,10 +8,11 @@ from pathlib import Path
 import pytest
 
 from renforge.activity_log import log_tool_call, summarize_result
+from renforge.runtime_paths import activity_log_path, project_runtime_dir
 
 
 def _read_activity(project: Path) -> bytes:
-    return (project / ".renforge" / "activity.jsonl").read_bytes()
+    return activity_log_path(project).read_bytes()
 
 
 def _read_entry(project: Path) -> dict:
@@ -85,7 +86,7 @@ def test_activity_log_always_includes_files_deleted_for_symmetry(tmp_path: Path)
         "renforge_capture_screenshot",
         {"project_path": str(tmp_path)},
         1.0,
-        {"ok": True, "files_touched": [".renforge/captures/frame.png"]},
+        {"ok": True, "files_touched": ["captures/frame.png"]},
     )
 
     entry = _read_entry(tmp_path)
@@ -156,7 +157,7 @@ def test_activity_log_marks_one_oversized_path_as_truncated_and_spills_it(
     assert entry["files_touched"][0].startswith("game/" + ("d" * 100))
     assert entry["files_touched"][0].endswith("...[truncated]")
     sidecar = json.loads(
-        (tmp_path / entry["files_touched_file"]).read_text(encoding="utf-8")
+        Path(entry["files_touched_file"]).read_text(encoding="utf-8")
     )
     assert sidecar["files_touched"] == [long_path]
     assert sidecar["files_deleted"] == []
@@ -165,8 +166,9 @@ def test_activity_log_marks_one_oversized_path_as_truncated_and_spills_it(
 def test_activity_log_keeps_the_journal_entry_when_the_sidecar_fails(
     tmp_path: Path,
 ) -> None:
-    renforge = tmp_path / ".renforge"
-    renforge.mkdir()
+    from renforge.util.files import ensure_private_directory
+
+    renforge = ensure_private_directory(project_runtime_dir(tmp_path))
     # A regular file where the sidecar directory belongs makes
     # ensure_private_directory raise PrivatePathError.
     (renforge / "activity-files").write_text("not a directory", encoding="utf-8")
@@ -206,10 +208,9 @@ def test_activity_log_overflow_spills_full_path_list_to_private_sidecar(
     assert entry["files_touched_truncated"] is True
     assert entry["files_touched"], "overflow must not empty files_touched"
     assert len(entry["files_touched"]) <= 32
-    assert entry["files_touched_file"].startswith(".renforge/activity-files/")
-    assert not entry["files_touched_file"].startswith("/")
-
-    sidecar_path = tmp_path / entry["files_touched_file"]
+    sidecar_path = Path(entry["files_touched_file"])
+    assert sidecar_path.is_absolute()
+    assert sidecar_path.is_relative_to(project_runtime_dir(tmp_path))
     assert sidecar_path.is_file()
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
     assert sidecar["files_touched"] == paths
@@ -234,7 +235,7 @@ def test_activity_log_spills_an_oversized_deleted_list_too(tmp_path: Path) -> No
     assert len(entry["files_deleted"]) == 32
     assert entry["files_deleted_recorded"] is True
     sidecar = json.loads(
-        (tmp_path / entry["files_touched_file"]).read_text(encoding="utf-8")
+        Path(entry["files_touched_file"]).read_text(encoding="utf-8")
     )
     assert sidecar["files_deleted"] == deleted
 
@@ -254,12 +255,12 @@ def test_activity_log_sidecar_is_only_written_when_the_list_is_truncated(
     entry = _read_entry(tmp_path)
     assert entry["files_touched_truncated"] is True
     assert len(entry["files_touched"]) == 32
-    sidecar_path = tmp_path / entry["files_touched_file"]
+    sidecar_path = Path(entry["files_touched_file"])
     assert sidecar_path.is_file()
     assert json.loads(sidecar_path.read_text(encoding="utf-8"))["files_touched"] == paths
 
     # A receipt that fits in 32 paths needs no sidecar at all.
-    (tmp_path / ".renforge" / "activity.jsonl").unlink()
+    activity_log_path(tmp_path).unlink()
     sidecar_path.unlink()
     fits = [f"game/kept_{index}.rpy" for index in range(32)]
     log_tool_call(
@@ -274,7 +275,7 @@ def test_activity_log_sidecar_is_only_written_when_the_list_is_truncated(
     assert entry["files_touched"] == fits
     assert "files_touched_file" not in entry
     assert entry["files_touched_truncated"] is False
-    assert not any((tmp_path / ".renforge" / "activity-files").glob("*.json"))
+    assert not any((project_runtime_dir(tmp_path) / "activity-files").glob("*.json"))
 
 
 def test_read_only_wrapper_is_not_journaled_even_when_the_result_has_writes(
@@ -292,7 +293,7 @@ def test_read_only_wrapper_is_not_journaled_even_when_the_result_has_writes(
     )
 
     assert result["files_touched"] == ["game/read_only.rpy"]
-    assert not (tmp_path / ".renforge" / "activity.jsonl").exists()
+    assert not activity_log_path(tmp_path).exists()
 
 
 def test_mutating_wrapper_journals_the_explicit_receipt(tmp_path: Path) -> None:
@@ -304,15 +305,15 @@ def test_mutating_wrapper_journals_the_explicit_receipt(tmp_path: Path) -> None:
         project_root=str(tmp_path),
         fn=lambda: {
             "ok": True,
-            "files_touched": [".renforge/captures/frame.png"],
+            "files_touched": ["captures/frame.png"],
         },
         args=(),
         kwargs={},
     )
 
     entry = _read_entry(tmp_path)
-    assert result["files_touched"] == [".renforge/captures/frame.png"]
-    assert entry["files_touched"] == [".renforge/captures/frame.png"]
+    assert result["files_touched"] == ["captures/frame.png"]
+    assert entry["files_touched"] == ["captures/frame.png"]
     assert entry["files_touched_recorded"] is True
 
 
@@ -373,34 +374,40 @@ def test_activity_log_bounds_result_keys_and_final_entry_size(tmp_path: Path) ->
     assert all(len(key) <= 512 + len("...[truncated]") for key in logged_keys)
 
 
-def test_activity_log_does_not_follow_dir_swapped_after_validation(
+def test_activity_log_does_not_follow_runtime_dir_swapped_after_validation(
     monkeypatch, tmp_path: Path
 ) -> None:
     from renforge import activity_log as logmod
+    from renforge.util.files import PrivatePathError
 
+    project_root = tmp_path
+    runtime_dir = project_runtime_dir(project_root)
     outside = tmp_path / "outside"
     outside.mkdir()
-    real_ensure = logmod.ensure_nofollow_directory
+    real_ensure = logmod.ensure_project_state_dir
 
     def swap_after_validation(path: Path) -> Path:
         result = real_ensure(path)
-        swapped = Path(result)
-        for child in swapped.iterdir():
-            child.unlink()
-        swapped.rmdir()
-        swapped.symlink_to(outside, target_is_directory=True)
+        if Path(path) == project_root:
+            moved = runtime_dir.with_name(runtime_dir.name + "-saved")
+            runtime_dir.rename(moved)
+            try:
+                runtime_dir.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                moved.rename(runtime_dir)
+                pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(logmod, "ensure_nofollow_directory", swap_after_validation)
+    monkeypatch.setattr(logmod, "ensure_project_state_dir", swap_after_validation)
 
-    with pytest.raises((OSError, ValueError)):
+    with pytest.raises((OSError, ValueError, PrivatePathError)):
         log_tool_call(tmp_path, "renforge_set_var", {"name": "x"}, 1.0, {"ok": True})
 
     assert list(outside.iterdir()) == []
-    assert not (tmp_path / ".renforge" / "activity.jsonl").is_file()
+    assert not activity_log_path(tmp_path).is_file()
 
 
-def test_activity_log_does_not_follow_project_swapped_after_validation(
+def test_activity_log_project_swap_cannot_redirect_runtime_state(
     monkeypatch, tmp_path: Path
 ) -> None:
     from renforge import activity_log as logmod
@@ -408,20 +415,25 @@ def test_activity_log_does_not_follow_project_swapped_after_validation(
     project = tmp_path / "game"
     project.mkdir()
     outside = tmp_path / "outside"
-    (outside / ".renforge").mkdir(parents=True)
-    real_ensure = logmod.ensure_nofollow_directory
+    outside.mkdir()
+    expected_path = activity_log_path(project)
+    real_ensure = logmod.ensure_project_state_dir
 
     def swap_project_after_validation(path: Path) -> Path:
         result = real_ensure(path)
         project.rename(tmp_path / "game-held")
-        project.symlink_to(outside, target_is_directory=True)
+        try:
+            project.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            (tmp_path / "game-held").rename(project)
+            pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(logmod, "ensure_nofollow_directory", swap_project_after_validation)
+    monkeypatch.setattr(logmod, "ensure_project_state_dir", swap_project_after_validation)
 
-    with pytest.raises((OSError, ValueError)):
-        log_tool_call(project, "renforge_set_var", {"name": "x"}, 1.0, {"ok": True})
+    log_tool_call(project, "renforge_set_var", {"name": "x"}, 1.0, {"ok": True})
 
+    assert expected_path.is_file()
     assert not (outside / ".renforge" / "activity.jsonl").exists()
 
 
@@ -429,7 +441,8 @@ def test_activity_log_prunes_old_sidecars(monkeypatch, tmp_path: Path) -> None:
     from renforge import activity_log as logmod
     from renforge.util.files import ensure_private_directory
 
-    sidecar_dir = ensure_private_directory(tmp_path / ".renforge" / "activity-files")
+    runtime_dir = ensure_private_directory(project_runtime_dir(tmp_path))
+    sidecar_dir = ensure_private_directory(runtime_dir / "activity-files")
     for stamp in (1, 2, 3):
         (sidecar_dir / f"{stamp}-{'a' * 16}.json").write_text("{}", encoding="utf-8")
     unrelated = sidecar_dir / "keep-me.txt"
@@ -447,7 +460,7 @@ def test_activity_log_prunes_old_sidecars(monkeypatch, tmp_path: Path) -> None:
 
     entry = _read_entry(tmp_path)
     assert entry["files_touched_truncated"] is True
-    assert (tmp_path / entry["files_touched_file"]).is_file()
+    assert Path(entry["files_touched_file"]).is_file()
 
     remaining = sorted(path.name for path in sidecar_dir.iterdir())
     assert remaining == sorted(
@@ -459,7 +472,8 @@ def test_activity_log_prunes_sidecars_over_the_byte_budget(monkeypatch, tmp_path
     from renforge import activity_log as logmod
     from renforge.util.files import ensure_private_directory
 
-    sidecar_dir = ensure_private_directory(tmp_path / ".renforge" / "activity-files")
+    runtime_dir = ensure_private_directory(project_runtime_dir(tmp_path))
+    sidecar_dir = ensure_private_directory(runtime_dir / "activity-files")
     for stamp in (1, 2, 3):
         (sidecar_dir / f"{stamp}-{'b' * 16}.json").write_bytes(b"x" * 10)
     monkeypatch.setattr(logmod, "_MAX_ACTIVITY_SIDECARS", 10)

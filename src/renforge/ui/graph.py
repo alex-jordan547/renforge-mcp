@@ -8,6 +8,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
+from ..runtime_paths import newest_state_path, state_path_candidates
 from ..sdk import get_or_install_sdk
 from ..scanner import scan_project
 
@@ -16,8 +17,8 @@ _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
 
 
 def _normalize_autopilot(project_root: Path) -> dict:
-    path = project_root / ".renforge" / "autopilot.json"
-    if not path.exists():
+    path = newest_state_path(project_root, "autopilot.json")
+    if path is None:
         return {}
 
     try:
@@ -92,7 +93,9 @@ def resolve_game_file_path(
     }
 
 
-def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
+def _story_map_signature(
+    project_root: Path,
+) -> tuple[tuple[tuple[str, int, int], ...], tuple[tuple[str, int, int], ...]]:
     game_root = project_root / "game"
     entries: list[tuple[str, int, int]] = []
     if game_root.exists():
@@ -107,14 +110,17 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
                 continue
             entries.append((relative, stats.st_mtime_ns, stats.st_size))
 
-    autopilot = project_root / ".renforge" / "autopilot.json"
-    try:
-        autopilot_stats = autopilot.stat()
-        autopilot_signature = (autopilot_stats.st_mtime_ns, autopilot_stats.st_size)
-    except OSError:
-        autopilot_signature = (0, 0)
+    autopilot_signature = []
+    for autopilot in state_path_candidates(project_root, "autopilot.json"):
+        try:
+            autopilot_stats = autopilot.stat()
+            autopilot_signature.append(
+                (str(autopilot), autopilot_stats.st_mtime_ns, autopilot_stats.st_size)
+            )
+        except OSError:
+            autopilot_signature.append((str(autopilot), 0, 0))
 
-    return (tuple(entries), autopilot_signature)
+    return (tuple(entries), tuple(autopilot_signature))
 
 
 def build_story_map(project_root: str) -> dict:

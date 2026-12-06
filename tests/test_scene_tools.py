@@ -7,8 +7,11 @@ running Ren'Py game.
 
 import io
 import json
+from pathlib import Path
 
 import pytest
+
+from renforge.runtime_paths import captures_dir
 
 
 def _png_bytes(width, height, fill):
@@ -103,8 +106,10 @@ def test_capture_screenshot_reports_a_project_relative_receipt(tmp_path):
     out = capture(str(tmp_path), name="shot")
 
     assert out["ok"] is True
-    assert out["files_touched"] == [".renforge/captures/shot.png"]
-    assert out["relative_path"] == ".renforge/captures/shot.png"
+    assert out["files_touched"] == ["captures/shot.png"]
+    assert out["relative_path"] == "captures/shot.png"
+    assert Path(out["path"]) == captures_dir(tmp_path) / "shot.png"
+    assert not (tmp_path / ".renforge").exists()
 
 
 def test_scene_tree_truncates_to_max_items(monkeypatch):
@@ -173,7 +178,10 @@ def test_scene_tree_refuses_symlinked_snapshot_directory(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     project.mkdir()
     outside.mkdir()
-    (project / ".renforge").symlink_to(outside, target_is_directory=True)
+    try:
+        (project / ".renforge").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
     live = _patch(monkeypatch, _FakeClient(_reply([_node("hero", 0, 0, 10, 10)])))
 
     out = live.scene_tree(str(project), save_as="before")
@@ -188,7 +196,10 @@ def test_scene_tree_refuses_symlinked_snapshot_file(tmp_path, monkeypatch):
     scenes.mkdir(parents=True)
     outside = tmp_path / "outside.json"
     outside.write_text("do not overwrite", encoding="utf-8")
-    (scenes / "before.json").symlink_to(outside)
+    try:
+        (scenes / "before.json").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"file symlinks unavailable: {exc}")
     live = _patch(monkeypatch, _FakeClient(_reply([_node("hero", 0, 0, 10, 10)])))
 
     out = live.scene_tree(str(tmp_path), save_as="before")

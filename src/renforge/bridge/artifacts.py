@@ -1,4 +1,4 @@
-"""Schema-3 session artifact ownership under ``.renforge/control/artifacts.json``."""
+"""Schema-3 session artifact ownership under the private bridge control directory."""
 
 from __future__ import annotations
 
@@ -14,11 +14,13 @@ from typing import Any, Final, Iterable, Mapping
 
 from renforge.bridge.client import BridgeProtocolError
 from renforge.bridge.control import (
+    bridge_info_path,
     ensure_control_dir,
     read_bridge_info,
 )
 from renforge.launch_env import LaunchError
 from renforge.project import RenpyProject
+from renforge.runtime_paths import bridge_control_dir
 from renforge.util.files import (
     PrivatePathError,
     atomic_write_private_json,
@@ -77,7 +79,7 @@ class MaterializedArtifacts:
 
 
 def artifacts_path(project_root: Path) -> Path:
-    return Path(project_root) / ".renforge" / "control" / _ARTIFACTS_NAME
+    return bridge_control_dir(project_root) / _ARTIFACTS_NAME
 
 
 def bridge_basename(session_id: str) -> str:
@@ -427,7 +429,7 @@ def _publish_intent(project_root: Path, manifest: Mapping[str, Any]) -> None:
             "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
             exc.message,
             phase="publishing_artifact_intent",
-            suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+            suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
         ) from exc
     fsync_directory(path.parent)
 
@@ -793,7 +795,7 @@ def _validate_owned_bridge_info(
     *,
     expected_session_id: str | None,
 ) -> Path | None:
-    info_path = Path(project_root) / ".renforge" / "control" / _BRIDGE_INFO_BASENAME
+    info_path = bridge_info_path(project_root)
     try:
         info_path.lstat()
     except FileNotFoundError:
@@ -803,7 +805,7 @@ def _validate_owned_bridge_info(
             "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
             "Bridge metadata path is a symlink and was left untouched.",
             phase="cleaning_bridge_artifacts",
-            suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+            suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
         )
     try:
         read_bridge_info(
@@ -818,7 +820,7 @@ def _validate_owned_bridge_info(
             "BRIDGE_INFO_CONFLICT",
             "Bridge metadata failed validation and was left untouched.",
             phase="cleaning_bridge_artifacts",
-            suggested_fix="Remove the conflicting .renforge/control/bridge.json and retry.",
+            suggested_fix="Remove the conflicting bridge metadata and retry.",
         ) from exc
     return info_path
 
