@@ -10,6 +10,7 @@ from renforge.project import RenpyProject
 from renforge.runtime_paths import (
     activity_log_path,
     autopilot_progress_path,
+    bridge_control_dir,
     captures_dir,
     newest_state_path,
     project_runtime_dir,
@@ -233,3 +234,39 @@ def test_unset_mode_keeps_an_existing_inherited_state_directory_usable(
 
     assert capture.read_bytes() == b"png"
     assert activity_log_path(project).is_file()
+
+
+def test_bridge_control_dir_follows_the_runtime_override(monkeypatch, tmp_path: Path) -> None:
+    project = tmp_path / "visual-novel"
+    project.mkdir()
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    assert bridge_control_dir(project) == project.resolve() / ".renforge" / "control"
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    assert bridge_control_dir(project).is_relative_to(runtime_root())
+
+
+def test_configured_runtime_dir_keeps_launch_state_out_of_the_project(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.control import write_starting_bridge_info
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    project = tmp_path / "visual-novel"
+    project.mkdir()
+
+    # Issue #111 acceptance: launch, capture and activity must not create
+    # anything under the project .renforge directory when the override is set.
+    write_starting_bridge_info(project, session_id="a" * 32, token="b" * 64)
+    write_project_capture(project, "frame", b"png")
+    log_tool_call(
+        project,
+        "renforge_capture_screenshot",
+        {"project_path": str(project)},
+        1.0,
+        {"ok": True, "files_touched": ["captures/frame.png"]},
+    )
+
+    assert (bridge_control_dir(project) / "bridge.json").is_file()
+    assert not (project / ".renforge").exists()

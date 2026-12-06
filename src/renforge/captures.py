@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .runtime_paths import ensure_state_directory, project_runtime_dir
+from .runtime_paths import ensure_project_state_dir, ensure_state_directory, project_runtime_dir
 from .util import write_atomic
 
 CAPTURE_NAME_PATTERN = r"^[A-Za-z0-9_.-]{1,80}$"
@@ -30,7 +30,7 @@ def validate_capture_name(value: Any) -> str:
 
 def write_project_capture(project_path: str | Path, name: Any, data: bytes) -> tuple[Path, Path]:
     filename = validate_capture_name(name) + ".png"
-    runtime_project_root = ensure_state_directory(project_runtime_dir(project_path))
+    runtime_project_root = ensure_project_state_dir(project_path)
     capture_dir = ensure_state_directory(runtime_project_root / "captures")
     target = capture_dir / filename
     write_atomic(target, data, mode=0o600, follow_symlinks=False)

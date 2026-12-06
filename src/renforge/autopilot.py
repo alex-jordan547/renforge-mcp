@@ -17,7 +17,6 @@ Ren'Py menu screens: https://www.renpy.org/doc/html/menus.html#menu-arguments
 
 from __future__ import annotations
 
-import json
 import time
 from collections import deque
 from pathlib import Path
@@ -27,7 +26,7 @@ from .bridge.launcher import launch_with_bridge
 from .project import RenpyProject
 from .scanner import scan_project
 from .sdk import RenpySdk
-from .runtime_paths import autopilot_progress_path, ensure_state_directory
+from .runtime_paths import autopilot_progress_path, ensure_project_state_dir
 from .util.files import write_json_atomic
 
 
@@ -98,7 +97,7 @@ def autopilot(
     def _emit(done: bool) -> None:
         report = _report(done)
         try:
-            ensure_state_directory(progress_path.parent)
+            ensure_project_state_dir(project.root)
             write_json_atomic(progress_path, report, mode=0o600, follow_symlinks=False)
         except Exception:
             pass

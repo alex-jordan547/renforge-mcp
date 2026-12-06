@@ -234,7 +234,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "executes the project's `init python` blocks with your privileges, so the shadow does not sandbox "
             "arbitrary writes made by project code. The shadow "
             "omits RenForge-injected files "
-            "using `.renforge/control/artifacts.json` when available plus the known `zzrenforge_*` and "
+            "using the bridge control directory's `artifacts.json` when available plus the known `zzrenforge_*` and "
             "`00renforge_session_*` prefixes. Linked directories are never copied byte-for-byte and are reported in "
             "`skipped_links`; a link under `game/` (case-insensitive) is scanned read-only with an entry cap and time "
             "budget for `.rpy`/`.rpym` source, and `complete`/`ok` are false when source is found or the target cannot "
@@ -292,7 +292,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started "
             "by another process has no `session_id`; its `isolation` is what its bridge reports). "
             "It may download/cache the selected SDK, inject session-owned `.rpy` files and editor assets under `game/`, and "
-            "publish authenticated ownership/bridge metadata under `.renforge/control/`. `renforge_stop` removes only owned "
+            "publish authenticated ownership/bridge metadata under the bridge control directory. `renforge_stop` removes only owned "
             "session artifacts. Copy selected host slots into an isolated session with "
             "`renforge_saves(action=\"import\")` instead of bind-mounting the user tree."
         ),

@@ -1,7 +1,7 @@
 """Launch a Ren'Py project with the RenForge bridge injected.
 
 Injects ``bridge.rpy`` into ``<project>/game/``, starts the game, waits for the
-bridge to publish ready metadata under ``<project>/.renforge/control/bridge.json``,
+bridge to publish ready metadata under ``<control-dir>/bridge.json``,
 and returns a connected :class:`~renforge.bridge.client.BridgeClient`. Closing the
 session force-kills the game and removes owned control metadata and injected files.
 """
@@ -29,6 +29,7 @@ from ..launch_env import (
     resolve_display_strategy,
 )
 from ..project import RenpyProject
+from ..runtime_paths import bridge_control_dir
 from ..save_isolation import LaunchIsolation, resolve_launch_isolation
 from ..sdk import RenpySdk
 from .artifacts import (
@@ -37,9 +38,9 @@ from .artifacts import (
     remove_owned_artifacts,
 )
 from .client import BridgeClient, BridgeConfig, BridgeProtocolError
-from .control import read_bridge_info, write_starting_bridge_info
+from .control import ensure_control_dir, read_bridge_info, write_starting_bridge_info
 from ..editor import BridgeRuntimeProbe, EditorCoordinator, EditorEndpoint
-from ..util.files import PrivatePathError, ensure_private_directory
+from ..util.files import PrivatePathError
 
 _BRIDGE_RESOURCE: Path = Path(__file__).parent / "bridge.rpy"
 _EDITOR_RESOURCE: Path = Path(__file__).parent / "editor.rpy"
@@ -68,13 +69,13 @@ class _LockPathUnsafe(Exception):
 class ProjectBridgeLock:
     """A non-blocking, process-wide lock for one project's bridge artifacts.
 
-    Owns ``<canonical-root>/.renforge/control/bridge.lock``. ``acquire()``
+    Owns ``<control-dir>/bridge.lock``. ``acquire()``
     validates/creates the private control directory before touching the lock.
     """
 
     def __init__(self, project_root: Path):
         self.project_root = Path(project_root)
-        self.path = self.project_root / ".renforge" / "control" / "bridge.lock"
+        self.path = bridge_control_dir(self.project_root) / "bridge.lock"
         self._file: Any | None = None
         self.is_deferred = False
         self.owned_session_id: str | None = None
@@ -82,15 +83,9 @@ class ProjectBridgeLock:
     def acquire(self) -> None:
         if self._file is not None:
             return
-        try:
-            ensure_private_directory(self.path.parent)
-        except PrivatePathError as exc:
-            raise LaunchError(
-                "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
-                exc.message,
-                phase="preparing_control_directory",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
-            ) from exc
+        # Creating the control directory also prepares its private state root,
+        # so the lock never materializes that parent with inherited ACLs.
+        ensure_control_dir(self.project_root)
 
         try:
             lock_file = self._open_lock_file()
@@ -99,14 +94,14 @@ class ProjectBridgeLock:
                 "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
                 str(exc),
                 phase="preparing_control_directory",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+                suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
             ) from exc
         except OSError as exc:
             raise LaunchError(
                 "BRIDGE_PROJECT_LOCK_FAILED",
                 f"Could not open the project bridge lock: {exc}",
                 phase="acquiring_project_lock",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
 
         try:
@@ -129,7 +124,7 @@ class ProjectBridgeLock:
                 "BRIDGE_PROJECT_LOCK_FAILED",
                 f"Could not lock the project bridge: {exc}",
                 phase="acquiring_project_lock",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
         self._file = lock_file
 
@@ -1021,27 +1016,28 @@ def _launch_after_project_lock(
                 "BRIDGE_INFO_CONFLICT",
                 "Bridge metadata conflicted with the reserved launch identity.",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Remove the conflicting .renforge/control/bridge.json and retry.",
+                suggested_fix="Remove the conflicting bridge metadata and retry.",
             ) from exc
         except PrivatePathError as exc:
             raise LaunchError(
                 "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
                 "Bridge metadata path is unsafe and was left untouched.",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+                suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
             ) from exc
         except Exception as exc:
             raise LaunchError(
                 "BRIDGE_MANIFEST_PUBLICATION_FAILED",
                 f"Could not reserve starting bridge metadata: {exc}",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
         project_lock.owned_session_id = session_id
 
         env["RENFORGE_BRIDGE_TOKEN"] = token
         env["RENFORGE_BRIDGE_SESSION_ID"] = session_id
         env["RENFORGE_BRIDGE_PROJECT_ROOT"] = str(project.root)
+        env["RENFORGE_BRIDGE_CONTROL_DIR"] = str(bridge_control_dir(project.root))
         env["RENFORGE_BRIDGE_PORT"] = str(port)
         if editor_endpoint is not None:
             env.update(

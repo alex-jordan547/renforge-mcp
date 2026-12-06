@@ -401,7 +401,7 @@ def test_catalog_states_exact_runtime_and_filesystem_contracts() -> None:
     assert "does not resolve label names" in launch.parameters["warp"].lower()
     assert "never deletes" in launch.parameters["persistent"].lower()
     assert "game/" in launch.description
-    assert ".renforge/control" in launch.description
+    assert "bridge control directory" in launch.description
     assert "arbitrary save directory" in launch.parameters["savedir"].lower()
     assert "user's normal" in launch.parameters["savedir"].lower()
     assert "`existing`" in launch.parameters["savedir"]

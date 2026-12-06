@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from renforge.runtime_paths import bridge_control_dir
 from renforge.bridge.client import (
     BridgeClient,
     BridgeConfig,
@@ -481,7 +482,7 @@ def _write_ready_bridge_info(
         "token": token or _token(),
     }
     payload.update(overrides)
-    path = project_root / ".renforge" / "control" / "bridge.json"
+    path = bridge_control_dir(project_root) / "bridge.json"
     atomic_write_private_json(path, payload, max_bytes=16 * 1024)
     return payload
 
@@ -580,7 +581,7 @@ def test_bridge_info_rejects_invalid_ready_payload(tmp_path: Path, mutate) -> No
         "token": _token(),
     }
     mutate(payload)
-    path = root / ".renforge" / "control" / "bridge.json"
+    path = bridge_control_dir(root) / "bridge.json"
     atomic_write_private_json(path, payload, max_bytes=16 * 1024)
 
     with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$") as excinfo:
@@ -666,6 +667,7 @@ def test_from_project_ignores_legacy_bridge_json(tmp_path: Path) -> None:
     root = _control_project(tmp_path)
     ensure_control_dir(root)
     legacy = root / ".renforge" / "bridge.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text(
         json.dumps(
             {

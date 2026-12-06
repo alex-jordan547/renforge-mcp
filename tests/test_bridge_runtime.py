@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from renforge.bridge.client import BridgeClient, BridgeConfig, BridgeProtocolError
+from renforge.runtime_paths import bridge_control_dir
 
 
 def _load_bridge_body():
@@ -272,6 +273,7 @@ def running_bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("RENFORGE_BRIDGE_TOKEN", token)
     monkeypatch.setenv("RENFORGE_BRIDGE_SESSION_ID", session_id)
     monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
+    monkeypatch.setenv("RENFORGE_BRIDGE_CONTROL_DIR", str(bridge_control_dir(project_root)))
     monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
 
     store = types.SimpleNamespace(score=7, player_name="Rin", _hidden="x")
@@ -346,7 +348,7 @@ def running_bridge(tmp_path, monkeypatch):
     pump_thread.start()
 
     # Wait for the listener to publish ready metadata under the private control path.
-    info_path = project_root / ".renforge" / "control" / "bridge.json"
+    info_path = bridge_control_dir(project_root) / "bridge.json"
     ready_info = None
     for _ in range(300):
         try:
@@ -433,6 +435,9 @@ def _exec_bridge_with_env(tmp_path, monkeypatch, *, env: dict[str, str], seed_st
         monkeypatch.setenv(key, value)
     if "RENFORGE_BRIDGE_PROJECT_ROOT" not in env:
         monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
+    if "RENFORGE_BRIDGE_CONTROL_DIR" not in env:
+        # Mirror the launcher: it always publishes the control directory.
+        monkeypatch.setenv("RENFORGE_BRIDGE_CONTROL_DIR", str(bridge_control_dir(project_root)))
     if "RENFORGE_BRIDGE_PORT" not in env:
         monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
 
@@ -456,7 +461,7 @@ def _exec_bridge_with_env(tmp_path, monkeypatch, *, env: dict[str, str], seed_st
 
 
 def test_bridge_publishes_ready_under_private_control_path(running_bridge):
-    info_path = running_bridge.project_root / ".renforge" / "control" / "bridge.json"
+    info_path = bridge_control_dir(running_bridge.project_root) / "bridge.json"
     assert info_path.exists()
     assert not (running_bridge.project_root / ".renforge" / "bridge.json").exists()
     assert running_bridge.client.ping().get("pong") is True
@@ -480,7 +485,7 @@ def test_bridge_startup_emits_info_conflict_when_starting_record_missing(tmp_pat
         time.sleep(0.01)
     assert bridge.stop.is_set()
     assert "RENFORGE_BRIDGE_STARTUP_ERROR=BRIDGE_INFO_CONFLICT\n" in stderr.getvalue()
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
     assert not (project_root / ".renforge" / "bridge.json").exists()
 
 
@@ -505,7 +510,7 @@ def test_bridge_startup_emits_identity_mismatch_when_session_differs(tmp_path, m
     assert bridge.stop.is_set()
     assert stderr.getvalue() == "RENFORGE_BRIDGE_STARTUP_ERROR=BRIDGE_MANIFEST_IDENTITY_MISMATCH\n"
     # Reserved starting record remains untouched on identity failure.
-    payload = (project_root / ".renforge" / "control" / "bridge.json").read_text(encoding="utf-8")
+    payload = (bridge_control_dir(project_root) / "bridge.json").read_text(encoding="utf-8")
     assert '"state":"starting"' in payload or '"state": "starting"' in payload
 
 
@@ -567,7 +572,7 @@ def test_bridge_startup_rejects_non_canonical_project_root(tmp_path, monkeypatch
 
 def test_bridge_startup_emits_info_conflict_when_bridge_info_is_symlink(tmp_path, monkeypatch):
     project_root = tmp_path.resolve(strict=True)
-    control = project_root / ".renforge" / "control"
+    control = bridge_control_dir(project_root)
     import os
 
     if os.name == "nt":
@@ -626,6 +631,9 @@ def test_bridge_startup_emits_info_conflict_when_renforge_ancestor_is_symlink(tm
             "RENFORGE_BRIDGE_TOKEN": "b" * 64,
             "RENFORGE_BRIDGE_SESSION_ID": "a" * 32,
             "RENFORGE_BRIDGE_PROJECT_ROOT": str(project_root),
+            # The launcher publishes the legacy in-project control directory
+            # when RENFORGE_RUNTIME_DIR is unset.
+            "RENFORGE_BRIDGE_CONTROL_DIR": str(project_root / ".renforge" / "control"),
         },
         seed_starting=False,
     )
@@ -4878,3 +4886,30 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
 
     assert reply["ok"] is True
     assert reply["rescan_error"] == "OSError: savedir unreadable"
+
+
+def test_bridge_control_dir_honours_the_launcher_env(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import sys
+
+    store = types.SimpleNamespace()
+    renpy = _fake_renpy(store)
+    renpy.config.basedir = str(tmp_path)
+    sys.modules.pop("_renforge_runtime", None)
+    globs = {"__name__": "bridge_rpy", "renpy": renpy}
+    globs["builtins"] = __builtins__ if isinstance(__builtins__, dict) else __builtins__.__dict__
+    exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
+
+    configured = str(bridge_control_dir(tmp_path))
+    monkeypatch.setenv("RENFORGE_BRIDGE_CONTROL_DIR", configured)
+
+    assert globs["_renforge_bridge_control_dir"](str(tmp_path)) == configured
+    assert globs["_renforge_bridge_info_path"](str(tmp_path)) == os.path.join(
+        configured, "bridge.json"
+    )
+
+    # Without the launcher handshake the bridge keeps the historical path.
+    monkeypatch.delenv("RENFORGE_BRIDGE_CONTROL_DIR")
+    assert globs["_renforge_bridge_control_dir"](str(tmp_path)) == os.path.join(
+        str(tmp_path), ".renforge", "control"
+    )

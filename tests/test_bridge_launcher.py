@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from renforge.runtime_paths import bridge_control_dir
 from renforge.bridge.launcher import (
     BridgeSession,
     ProjectBridgeLock,
@@ -91,12 +92,20 @@ def _valid_token(label: str = "token") -> str:
     return digest
 
 
+def _receipt(root: Path, path: Path) -> str:
+    """Match the documented receipt base rule: project-relative, else absolute."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def _bridge_info_path(project_root: Path) -> Path:
-    return project_root / ".renforge" / "control" / "bridge.json"
+    return bridge_control_dir(project_root) / "bridge.json"
 
 
 def _artifacts_path(project_root: Path) -> Path:
-    return project_root / ".renforge" / "control" / "artifacts.json"
+    return bridge_control_dir(project_root) / "artifacts.json"
 
 
 def _owned_bridge_rpy(project_root: Path) -> Path:
@@ -188,7 +197,8 @@ def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp
     assert len(env["RENFORGE_BRIDGE_TOKEN"]) == 64
     assert all(ch in "0123456789abcdef" for ch in env["RENFORGE_BRIDGE_TOKEN"])
     assert env["RENFORGE_BRIDGE_PROJECT_ROOT"] == str(project_root.resolve())
-    starting = project_root / ".renforge" / "control" / "bridge.json"
+    assert env["RENFORGE_BRIDGE_CONTROL_DIR"] == str(bridge_control_dir(project_root))
+    starting = bridge_control_dir(project_root) / "bridge.json"
     # reserved before spawn; fake popen overwrote it to ready for the ping path
     assert starting.exists()
     session.close(timeout=0.1)
@@ -487,8 +497,8 @@ def test_remove_bridge_artifacts_deletes_injected_and_runtime_files(tmp_path: Pa
     assert not owned_info.exists()
     assert not artifacts_path(tmp_path).exists()
     assert f"game/{owned_source.name}" in removed
-    assert ".renforge/control/bridge.json" in removed
-    assert ".renforge/control/artifacts.json" in removed
+    assert _receipt(tmp_path, bridge_control_dir(tmp_path) / "bridge.json") in removed
+    assert _receipt(tmp_path, bridge_control_dir(tmp_path) / "artifacts.json") in removed
     # Unowned / legacy paths preserved.
     assert legacy_inject.exists()
     assert (game / "renforge_bridge.rpyc").exists()
@@ -659,7 +669,7 @@ def test_failed_launch_removes_every_generated_bridge_artifact(monkeypatch, tmp_
 
     assert not list((root / "game").glob("zzrenforge_bridge_*.rpy"))
     assert not list((root / "game").glob("zzrenforge_bridge_*.rpyc"))
-    assert not (root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(root) / "bridge.json").exists()
     assert not _artifacts_path(root).exists()
     # Unowned traceback is preserved (schema-3 cleanup never deletes it).
     assert (root / "traceback.txt").read_text(encoding="utf-8") == "preexisting"
@@ -721,7 +731,7 @@ def test_launch_cancellation_stops_process_and_cleans_artifacts(monkeypatch, tmp
     assert getattr(excinfo.value, "code", None) == "LAUNCH_CANCELLED"
     assert process.terminated is True
     assert not list((project_root / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
 
 def test_second_launch_same_project_fails_without_touching_first_session(
@@ -741,7 +751,7 @@ def test_second_launch_same_project_fails_without_touching_first_session(
 
     first = launch_with_bridge(sdk, project, token=_valid_token("first-token"))
     injected_before = _owned_bridge_rpy(project_root).read_bytes()
-    manifest_before = (project_root / ".renforge" / "control" / "bridge.json").read_bytes()
+    manifest_before = (bridge_control_dir(project_root) / "bridge.json").read_bytes()
 
     with pytest.raises(LaunchError) as excinfo:
         launch_with_bridge(sdk, project, token=_valid_token("second-token"))
@@ -750,10 +760,10 @@ def test_second_launch_same_project_fails_without_touching_first_session(
     assert getattr(excinfo.value, "phase", None) == "acquiring_project_lock"
     assert popen_calls["count"] == 1
     assert _owned_bridge_rpy(project_root).read_bytes() == injected_before
-    assert (project_root / ".renforge" / "control" / "bridge.json").read_bytes() == manifest_before
+    assert (bridge_control_dir(project_root) / "bridge.json").read_bytes() == manifest_before
 
     first.close(timeout=0.1)
-    assert (project_root / ".renforge" / "control" / "bridge.lock").exists()
+    assert (bridge_control_dir(project_root) / "bridge.lock").exists()
     assert not (project_root / ".renforge" / "bridge.lock").exists()
 
 
@@ -774,9 +784,9 @@ def test_sessions_for_different_projects_are_isolated(monkeypatch, tmp_path: Pat
     session_a.close(timeout=0.1)
 
     assert not list((root_a / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (root_a / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(root_a) / "bridge.json").exists()
     assert _owned_bridge_rpy(root_b).exists()
-    assert json.loads((root_b / ".renforge" / "control" / "bridge.json").read_text())["token"] == _valid_token("token-b")
+    assert json.loads((bridge_control_dir(root_b) / "bridge.json").read_text())["token"] == _valid_token("token-b")
 
     session_b.close(timeout=0.1)
 
@@ -881,7 +891,7 @@ def test_allowlisted_bridge_startup_error_fails_before_timeout(monkeypatch, tmp_
 
     assert excinfo.value.code == "BRIDGE_INFO_CONFLICT"
     assert excinfo.value.phase == "waiting_for_bridge"
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
 
 
@@ -908,7 +918,7 @@ def test_close_keeps_lock_and_artifacts_until_process_exit(
     assert "process_alive" in first_close["failed"]
     assert first.closed is False
     assert _owned_bridge_rpy(project_root).exists()
-    assert (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert (bridge_control_dir(project_root) / "bridge.json").exists()
     with pytest.raises(LaunchError) as excinfo:
         launch_with_bridge(sdk, project, token=_valid_token("blocked-token"))
     assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
@@ -919,7 +929,7 @@ def test_close_keeps_lock_and_artifacts_until_process_exit(
     assert retry_close.get("failed") is None
     assert first.closed is True
     assert not list((project_root / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
     second = launch_with_bridge(sdk, project, token=_valid_token("second-token"))
     assert launches["count"] == 2
@@ -989,7 +999,7 @@ def test_lock_file_open_permission_error_is_not_reported_as_contention(
 
 def test_lock_rejects_symlink_without_repair(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
-    control = project_root / ".renforge" / "control"
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o700)
     victim = tmp_path / "victim"
@@ -1012,7 +1022,7 @@ def test_preplanted_unsafe_bridge_info_fails_closed_without_unlink(
 ) -> None:
     monkeypatch.setenv("DISPLAY", ":0")
     project, sdk, project_root = _make_project(tmp_path)
-    control = project_root / ".renforge" / "control"
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     if os.name != "nt":
         os.chmod(control, 0o700)
@@ -1046,7 +1056,7 @@ def test_preplanted_unsafe_bridge_info_fails_closed_without_unlink(
 
 def test_lock_rejects_world_writable_control_dir(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
-    control = project_root / ".renforge" / "control"
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o777)
 

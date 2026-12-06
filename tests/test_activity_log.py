@@ -380,14 +380,15 @@ def test_activity_log_does_not_follow_runtime_dir_swapped_after_validation(
     from renforge import activity_log as logmod
     from renforge.util.files import PrivatePathError
 
-    runtime_dir = project_runtime_dir(tmp_path)
+    project_root = tmp_path
+    runtime_dir = project_runtime_dir(project_root)
     outside = tmp_path / "outside"
     outside.mkdir()
-    real_ensure = logmod.ensure_state_directory
+    real_ensure = logmod.ensure_project_state_dir
 
     def swap_after_validation(path: Path) -> Path:
         result = real_ensure(path)
-        if Path(path) == runtime_dir:
+        if Path(path) == project_root:
             moved = runtime_dir.with_name(runtime_dir.name + "-saved")
             runtime_dir.rename(moved)
             try:
@@ -397,7 +398,7 @@ def test_activity_log_does_not_follow_runtime_dir_swapped_after_validation(
                 pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(logmod, "ensure_state_directory", swap_after_validation)
+    monkeypatch.setattr(logmod, "ensure_project_state_dir", swap_after_validation)
 
     with pytest.raises((OSError, ValueError, PrivatePathError)):
         log_tool_call(tmp_path, "renforge_set_var", {"name": "x"}, 1.0, {"ok": True})
@@ -416,7 +417,7 @@ def test_activity_log_project_swap_cannot_redirect_runtime_state(
     outside = tmp_path / "outside"
     outside.mkdir()
     expected_path = activity_log_path(project)
-    real_ensure = logmod.ensure_state_directory
+    real_ensure = logmod.ensure_project_state_dir
 
     def swap_project_after_validation(path: Path) -> Path:
         result = real_ensure(path)
@@ -428,7 +429,7 @@ def test_activity_log_project_swap_cannot_redirect_runtime_state(
             pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(logmod, "ensure_state_directory", swap_project_after_validation)
+    monkeypatch.setattr(logmod, "ensure_project_state_dir", swap_project_after_validation)
 
     log_tool_call(project, "renforge_set_var", {"name": "x"}, 1.0, {"ok": True})
 

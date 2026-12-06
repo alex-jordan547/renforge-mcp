@@ -112,6 +112,25 @@ def captures_dir(project: str | Path) -> Path:
     return project_runtime_dir(project) / "captures"
 
 
+def ensure_project_state_dir(project: str | Path) -> Path:
+    """Create or validate the project's runtime state directory.
+
+    Every writer goes through this helper first, so the directory is created with
+    the policy of the active mode instead of as a plain ancestor of a deeper path.
+    """
+    return ensure_state_directory(project_runtime_dir(project))
+
+
+def bridge_control_dir(project: str | Path) -> Path:
+    """Return the private bridge control directory for *project*.
+
+    The launcher publishes ``bridge.json`` here and passes the same path to the
+    injected bridge, so this directory follows the runtime root and therefore
+    stays outside the project whenever the override is set.
+    """
+    return project_runtime_dir(project) / "control"
+
+
 def legacy_project_state_path(project: str | Path, *parts: str) -> Path:
     """Return the historical in-project location for read-only compatibility."""
     return Path(project).expanduser().resolve() / PROJECT_STATE_DIRNAME / Path(*parts)

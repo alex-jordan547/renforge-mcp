@@ -581,8 +581,8 @@ guards: each capture hashes a new frame.
 `renforge_validate` runs `renpy lint` against a **clean shadow copy** of the
 project tree. It never publishes to project sources and does not create an
 editor transaction. The shadow excludes ignored caches and compiled files, and
-omits RenForge-injected session artifacts: manifest names from
-`.renforge/control/artifacts.json` when that manifest is available, but only
+omits RenForge-injected session artifacts: manifest names from the bridge control
+directory's `artifacts.json` when that manifest is available, but only
 when they carry the known `zzrenforge_*` or `00renforge_session_*` prefixes. A
 crafted or stale manifest therefore cannot hide user source. The result
 describes this clean tree, not a live session.
@@ -763,10 +763,16 @@ per-user root, separated by a hash of the canonical project path under
 configured path is resolved before use.
 
 These files follow the override: the activity journal and its `activity-files/`
-sidecars, Autopilot progress (`autopilot.json`), and named screenshots
-(`captures/*.png`). The screenshot `path` is absolute; `relative_path` is
-relative to that project's runtime directory (for example, `captures/shot.png`,
-or `.renforge/captures/shot.png` when the override is unset).
+sidecars, Autopilot progress (`autopilot.json`), named screenshots
+(`captures/*.png`), and the bridge control directory (`bridge.json`,
+`bridge.lock`, `artifacts.json`). The launcher hands that directory to the
+injected bridge through `RENFORGE_BRIDGE_CONTROL_DIR`, so the in-game side reads
+exactly what the launcher reserved; when the override is unset it stays at
+`<project>/.renforge/control`.
+
+The screenshot `path` is absolute; `relative_path` is relative to that
+project's runtime directory (for example `captures/shot.png`, or
+`.renforge/captures/shot.png` when the override is unset).
 `renforge_diff_screenshots`, `renforge_estimate_translation` and
 `renforge_find_image_on_screen` accept absolute paths, project-relative paths,
 and receipt `relative_path` values; the project location is tried first and the
@@ -781,8 +787,6 @@ ties. New writes go only to the runtime location.
 
 The following state remains project-local by design:
 
-- `.renforge/control/` — the in-game bridge discovers its control directory
-  from `project_root`.
 - `.renforge/editor-transactions/` and shadow copies — transaction replacement
   requires the source and destination to be on the same volume.
 - `.renforge/scenes/` — scene snapshots are intentional regression baselines
