@@ -571,17 +571,10 @@ def test_bridge_startup_rejects_non_canonical_project_root(tmp_path, monkeypatch
 
 
 def test_bridge_startup_emits_info_conflict_when_bridge_info_is_symlink(tmp_path, monkeypatch):
+    from renforge.bridge.control import ensure_control_dir
+
     project_root = tmp_path.resolve(strict=True)
-    control = bridge_control_dir(project_root)
-    import os
-
-    if os.name == "nt":
-        from renforge.util.files import ensure_private_directory
-
-        ensure_private_directory(control)
-    else:
-        control.mkdir(parents=True)
-        os.chmod(control, 0o700)
+    control = ensure_control_dir(project_root)
     victim = project_root / "victim.json"
     victim.write_text("{}", encoding="utf-8")
     _seed_starting_bridge(project_root, session_id="a" * 32, token="b" * 64)

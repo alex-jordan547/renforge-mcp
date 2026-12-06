@@ -608,13 +608,13 @@ def test_bridge_info_rejects_symlink_metadata_file(tmp_path: Path) -> None:
 def test_ensure_control_dir_rejects_symlink_control_path(tmp_path: Path) -> None:
     from renforge.bridge.control import ensure_control_dir
     from renforge.launch_env import LaunchError
+    from renforge.runtime_paths import bridge_control_dir, ensure_project_state_dir
 
     root = _control_project(tmp_path)
-    renforge = root / ".renforge"
-    renforge.mkdir()
+    ensure_project_state_dir(root)
     real = tmp_path / "elsewhere"
     real.mkdir()
-    (renforge / "control").symlink_to(real)
+    bridge_control_dir(root).symlink_to(real, target_is_directory=True)
 
     with pytest.raises(LaunchError) as excinfo:
         ensure_control_dir(root)
