@@ -175,7 +175,7 @@ modes are removed; import selected save slots explicitly instead.
 
 This is game-state isolation for ordinary Ren'Py operations. It adds no OS
 sandbox, namespace, mount, network restriction, or arbitrary-Python containment.
-Project source, Ren'Py bytecode, game caches, and game logs still use the project directory. RenForge runtime logs and other runtime files use `RENFORGE_RUNTIME_DIR` (see [Runtime state and project-local state](#runtime-state-and-project-local-state)).
+Project source, Ren'Py bytecode, game caches, and game logs still use the project directory. RenForge runtime logs and other runtime state move to `RENFORGE_RUNTIME_DIR` when that variable is set, and otherwise stay under the project's `.renforge/` directory (see [Runtime state and project-local state](#runtime-state-and-project-local-state)).
 
 ### Recipe 1 — isolated session
 
@@ -755,19 +755,29 @@ and result details are dropped first, never the write receipt.
 
 ### Runtime state and project-local state
 
-`RENFORGE_RUNTIME_DIR` overrides RenForge's per-user runtime root. When unset,
-the root uses the same platform defaults as the dashboard registry. Runtime
-files are separated by a hash of the canonical project path under
-`projects/`, so project names are not exposed in the directory layout.
+`RENFORGE_RUNTIME_DIR` is opt-in. When it is unset, every per-project runtime
+file keeps its historical in-project location under `<project>/.renforge/`, so
+existing installs are unaffected. When it is set, that state moves to a private
+per-user root, separated by a hash of the canonical project path under
+`projects/` so project names are not exposed in the directory layout; the
+configured path is resolved before use.
 
-These files are written outside the project: the activity journal and its
-`activity-files/` sidecars, Autopilot progress (`autopilot.json`), and named
-screenshots (`captures/*.png`). The screenshot `path` is absolute;
-`relative_path` is relative to that project's runtime directory (for example,
-`captures/shot.png`). Pass the absolute `path` to diff and translation tools.
-Existing copies of these files under `.renforge/` are
-left untouched. The dashboard reads legacy activity and Autopilot files for
-compatibility, but new writes go only to the runtime directory.
+These files follow the override: the activity journal and its `activity-files/`
+sidecars, Autopilot progress (`autopilot.json`), and named screenshots
+(`captures/*.png`). The screenshot `path` is absolute; `relative_path` is
+relative to that project's runtime directory (for example, `captures/shot.png`,
+or `.renforge/captures/shot.png` when the override is unset).
+`renforge_diff_screenshots`, `renforge_estimate_translation` and
+`renforge_find_image_on_screen` accept absolute paths, project-relative paths,
+and receipt `relative_path` values; the project location is tried first and the
+runtime directory second.
+
+Existing copies of these files under `.renforge/` are left untouched. The
+dashboard merges the runtime and legacy activity journals for recent history
+(ordered by timestamp, then bounded) and tails both, so an older RenForge
+process appending to `.renforge/activity.jsonl` still shows up live. Autopilot
+coverage is read from whichever file was written last, and the runtime file wins
+ties. New writes go only to the runtime location.
 
 The following state remains project-local by design:
 

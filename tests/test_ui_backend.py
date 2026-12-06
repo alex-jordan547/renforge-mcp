@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -939,3 +940,67 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
     assert {k: calls[k] for k in ("savedir", "home", "persistent", "preferences")} == dict.fromkeys(
         ("savedir", "home", "persistent", "preferences")
     )
+
+
+def test_read_recent_activity_orders_merged_journals_before_limiting(tmp_path: Path) -> None:
+    project_root = _project_root(tmp_path)
+    runtime_path = activity_log_path(project_root)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"ts": 1000, "name": "runtime"}) + "\n", encoding="utf-8")
+    legacy_path = project_root / ".renforge" / "activity.jsonl"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"ts": 2000, "name": "legacy"}) + "\n", encoding="utf-8")
+
+    merged = activity_module.read_recent_activity(project_root)
+    bounded = activity_module.read_recent_activity(project_root, limit=1)
+
+    assert [event["payload"]["name"] for event in merged] == ["runtime", "legacy"]
+    assert [event["payload"]["name"] for event in bounded] == ["legacy"]
+
+
+def test_tail_activity_watches_the_runtime_and_legacy_journals(tmp_path: Path, monkeypatch) -> None:
+    project_root = _project_root(tmp_path)
+    runtime_path = activity_log_path(project_root)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"ts": 10, "name": "runtime-write"}) + "\n", encoding="utf-8")
+    legacy_path = project_root / ".renforge" / "activity.jsonl"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"ts": 20, "name": "legacy-write"}) + "\n", encoding="utf-8")
+
+    stop_event = asyncio.Event()
+    hub = _RecordingHub()
+
+    async def _stop_sleep(_delay: float) -> None:
+        stop_event.set()
+
+    monkeypatch.setattr(activity_module.asyncio, "sleep", _stop_sleep)
+    asyncio.run(activity_module.tail_activity(project_root, hub, stop_event))
+
+    assert [message["payload"]["name"] for message in hub.messages] == [
+        "runtime-write",
+        "legacy-write",
+    ]
+
+
+def test_read_autopilot_prefers_the_most_recent_progress_file(tmp_path: Path) -> None:
+    from renforge.ui.server import _read_autopilot
+
+    project = _project_root(tmp_path)
+    runtime_path = autopilot_progress_path(project)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"labels_covered": ["runtime"]}), encoding="utf-8")
+    legacy_path = project / ".renforge" / "autopilot.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"labels_covered": ["legacy"]}), encoding="utf-8")
+
+    # An older RenForge process keeps updating the legacy file after the
+    # runtime file was written.
+    os.utime(runtime_path, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(legacy_path, ns=(2_000_000_000, 2_000_000_000))
+
+    result = _read_autopilot(project)
+
+    assert result["ok"] is True
+    assert result["path"] == str(legacy_path)
+    assert result["coverage"]["labels_covered"] == ["legacy"]
+    assert graph._normalize_autopilot(project) == {"labels_covered": ["legacy"]}

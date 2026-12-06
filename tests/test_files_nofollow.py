@@ -58,7 +58,7 @@ def test_write_project_capture_does_not_follow_dir_swapped_after_validation(
     outside = tmp_path / "outside"
     outside.mkdir()
     capture_dir = captures_dir(project)
-    real_ensure = capmod.ensure_private_directory
+    real_ensure = capmod.ensure_state_directory
 
     def swap_after_validation(path: Path) -> Path:
         result = real_ensure(path)
@@ -72,7 +72,7 @@ def test_write_project_capture_does_not_follow_dir_swapped_after_validation(
                 pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(capmod, "ensure_private_directory", swap_after_validation)
+    monkeypatch.setattr(capmod, "ensure_state_directory", swap_after_validation)
 
     with pytest.raises((OSError, ValueError, PrivatePathError)):
         write_project_capture(project, "frame", b"png-bytes")
@@ -93,7 +93,7 @@ def test_write_project_capture_does_not_follow_ancestor_swapped_after_validation
     outside = tmp_path / "outside"
     (outside / "captures").mkdir(parents=True)
     runtime_project = project_runtime_dir(project)
-    real_ensure = capmod.ensure_private_directory
+    real_ensure = capmod.ensure_state_directory
 
     def swap_ancestor_after_validation(path: Path) -> Path:
         result = real_ensure(path)
@@ -107,7 +107,7 @@ def test_write_project_capture_does_not_follow_ancestor_swapped_after_validation
                 pytest.skip(f"directory symlinks unavailable: {exc}")
         return result
 
-    monkeypatch.setattr(capmod, "ensure_private_directory", swap_ancestor_after_validation)
+    monkeypatch.setattr(capmod, "ensure_state_directory", swap_ancestor_after_validation)
 
     with pytest.raises((OSError, ValueError, PrivatePathError)):
         write_project_capture(project, "frame", b"png-bytes")

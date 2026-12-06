@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .runtime_paths import project_runtime_dir
+from .runtime_paths import ensure_state_directory, project_runtime_dir
 from .util.files import append_nofollow, ensure_private_directory, write_json_atomic
 
 
@@ -253,7 +253,7 @@ def log_tool_call(
     root = _coerce_project_root(project_root)
     if not root.exists() or not root.is_dir():
         return
-    activity_dir = ensure_private_directory(project_runtime_dir(root))
+    activity_dir = ensure_state_directory(project_runtime_dir(root))
 
     entry: dict[str, Any] = {
         "ts": int(time.time() * 1000),

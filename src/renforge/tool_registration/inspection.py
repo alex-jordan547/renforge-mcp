@@ -35,15 +35,14 @@ def build_wrappers(context):
         an element moved or to confirm a tweak left everything else untouched.
         """
         def _diff() -> dict:
+            from ..captures import resolve_image_input
             from ..image_ops import diff_images
 
-            before = Path(before_path).expanduser()
-            if not before.is_absolute():
-                before = Path(project_path).expanduser() / before
+            # Receipt relative_path values are runtime-relative, so resolve the
+            # project location first and the runtime directory second.
+            before = resolve_image_input(project_path, before_path)
             if after_path:
-                after: Any = Path(after_path).expanduser()
-                if not after.is_absolute():
-                    after = Path(project_path).expanduser() / after
+                after: Any = resolve_image_input(project_path, after_path)
             else:
                 try:
                     after = live.screenshot_png(project_path)
@@ -328,13 +327,14 @@ def build_wrappers(context):
     ) -> dict:
         """Estimate stable visual translation between two saved frames."""
         def _estimate() -> dict:
+            from ..captures import resolve_image_input
             from ..image_ops import estimate_translation
             region = None
             if region_width or region_height or region_x or region_y:
                 region = (region_x, region_y, region_width, region_height)
             return estimate_translation(
-                before_path,
-                after_path,
+                resolve_image_input(project_path, before_path),
+                resolve_image_input(project_path, after_path),
                 region=region,
                 threshold=threshold,
                 max_shift=max_shift,
@@ -362,6 +362,7 @@ def build_wrappers(context):
     ) -> dict:
         """Find a template image in the current frame and return its bounds."""
         def _find() -> dict:
+            from ..captures import resolve_image_input
             from ..image_ops import find_image_matches
 
             if (region_width == 0) != (region_height == 0):
@@ -369,9 +370,7 @@ def build_wrappers(context):
             if (region_x or region_y) and not (region_width and region_height):
                 raise ValueError("region coordinates require region_width and region_height")
             screenshot = live.screenshot_png(project_path)
-            template = Path(template_path).expanduser()
-            if not template.is_absolute():
-                template = Path(project_path).expanduser() / template
+            template = resolve_image_input(project_path, template_path)
             region = (
                 (region_x, region_y, region_width, region_height)
                 if region_width and region_height
