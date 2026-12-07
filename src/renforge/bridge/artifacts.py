@@ -20,7 +20,7 @@ from renforge.bridge.control import (
 )
 from renforge.launch_env import LaunchError
 from renforge.project import RenpyProject
-from renforge.runtime_paths import bridge_control_dir
+from renforge.runtime_paths import bridge_control_dir, state_path_candidates
 from renforge.util.files import (
     PrivatePathError,
     atomic_write_private_json,
@@ -372,39 +372,52 @@ def validate_artifacts_manifest(
     return payload
 
 
-def _read_manifest_bytes(project_root: Path) -> bytes | None:
-    path = artifacts_path(project_root)
-    try:
-        st = path.lstat()
-    except FileNotFoundError:
-        return None
-    if stat.S_ISLNK(st.st_mode):
-        raise ArtifactOwnershipError(
-            "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
-            "artifacts manifest became a symlink",
-        )
-    if not stat.S_ISREG(st.st_mode):
-        raise ArtifactOwnershipError(
-            "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
-            "artifacts manifest is not a regular file",
-        )
-    try:
-        return read_regular_file_nofollow(path, max_bytes=_ARTIFACTS_MAX_BYTES)
-    except PrivatePathError as exc:
-        raise ArtifactOwnershipError(
-            "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
-            f"artifacts manifest is unsafe: {exc.message}",
-        ) from exc
+def _manifest_candidates(project_root: Path) -> tuple[Path, ...]:
+    """Return the control-dir manifests to consult, runtime location first.
+
+    A session that started while ``RENFORGE_RUNTIME_DIR`` was unset left its
+    manifest under the project-local control directory. Cleanup must reach it
+    after the override turns on, otherwise the injected ``game/`` sources it
+    owns can never be removed again.
+    """
+    return state_path_candidates(project_root, "control", _ARTIFACTS_NAME)
 
 
-def load_validated_manifest(
+def _read_manifest_bytes(project_root: Path) -> tuple[bytes, Path] | None:
+    for path in _manifest_candidates(project_root):
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ArtifactOwnershipError(
+                "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
+                "artifacts manifest became a symlink",
+            )
+        if not stat.S_ISREG(st.st_mode):
+            raise ArtifactOwnershipError(
+                "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
+                "artifacts manifest is not a regular file",
+            )
+        try:
+            return read_regular_file_nofollow(path, max_bytes=_ARTIFACTS_MAX_BYTES), path
+        except PrivatePathError as exc:
+            raise ArtifactOwnershipError(
+                "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
+                f"artifacts manifest is unsafe: {exc.message}",
+            ) from exc
+    return None
+
+
+def _load_manifest_with_path(
     project_root: Path,
     *,
     expected_session_id: str | None = None,
-) -> dict[str, Any] | None:
-    raw = _read_manifest_bytes(project_root)
-    if raw is None:
+) -> tuple[dict[str, Any], Path] | None:
+    loaded = _read_manifest_bytes(project_root)
+    if loaded is None:
         return None
+    raw, path = loaded
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -412,11 +425,23 @@ def load_validated_manifest(
             "BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT",
             "artifacts manifest is not valid JSON",
         ) from exc
-    return validate_artifacts_manifest(
+    manifest = validate_artifacts_manifest(
         payload,
         expected_project_root=project_root,
         expected_session_id=expected_session_id,
     )
+    return manifest, path
+
+
+def load_validated_manifest(
+    project_root: Path,
+    *,
+    expected_session_id: str | None = None,
+) -> dict[str, Any] | None:
+    loaded = _load_manifest_with_path(
+        project_root, expected_session_id=expected_session_id
+    )
+    return None if loaded is None else loaded[0]
 
 
 def _publish_intent(project_root: Path, manifest: Mapping[str, Any]) -> None:
@@ -877,18 +902,24 @@ def remove_owned_artifacts(
 ) -> bool:
     """Remove schema-3 owned artifacts only after full ownership validation.
 
+    The manifest is read from the runtime control directory and, when that one is
+    absent, from the project-local ``.renforge/control/`` copy, so a session that
+    started before ``RENFORGE_RUNTIME_DIR`` was configured can still be cleaned up.
     Returns ``False`` when no manifest exists, ``True`` after complete removal.
     When ``removed`` is given, each project-relative POSIX path actually deleted
     is appended to it.
     """
     root = Path(project_root)
     try:
-        manifest = load_validated_manifest(root, expected_session_id=expected_session_id)
+        loaded = _load_manifest_with_path(
+            root, expected_session_id=expected_session_id
+        )
     except ArtifactOwnershipError:
         raise
-    if manifest is None:
+    if loaded is None:
         # No schema-3 ownership — never delete unowned fixed names or legacy files.
         return False
+    manifest, manifest_path = loaded
 
     _validate_cleanup_targets(
         root,
@@ -938,7 +969,8 @@ def remove_owned_artifacts(
             removed=removed,
         )
 
-    manifest_path = artifacts_path(root)
+    # Remove the manifest that was actually loaded: with the runtime override
+    # on, a leftover session may still own one in the project-local control dir.
     try:
         st = manifest_path.lstat()
     except FileNotFoundError:

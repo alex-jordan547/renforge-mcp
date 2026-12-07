@@ -786,6 +786,10 @@ location is tried first and the runtime directory second.
 frames it is given, so its paths stay absolute or relative to the process
 working directory.
 
+When the override turns on after a session ended, bridge cleanup reads that
+session's manifest from the project-local `.renforge/control/` directory too,
+validates its ownership digests, and removes only the `game/` files it lists,
+so an injected bridge never survives as an orphan.
 Existing copies of these files under `.renforge/` are left untouched. The
 dashboard merges the runtime and legacy activity journals for recent history
 (ordered by timestamp, then bounded) and tails both, so an older RenForge

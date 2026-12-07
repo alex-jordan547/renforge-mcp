@@ -509,6 +509,76 @@ def test_remove_bridge_artifacts_deletes_injected_and_runtime_files(tmp_path: Pa
     assert remove_bridge_artifacts(tmp_path) is False
 
 
+def test_cleanup_reaches_a_legacy_manifest_after_the_override_turns_on(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize, artifacts_path
+    from renforge.runtime_paths import legacy_project_state_path
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+
+    # The session starts while the override is unset, so its manifest and its
+    # injected sources are the historical project-local ones.
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        RenpyProject(tmp_path),
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    legacy_manifest = legacy_project_state_path(tmp_path, "control", "artifacts.json")
+    assert owned_source.exists()
+    assert legacy_manifest.exists()
+    assert artifacts_path(tmp_path) == legacy_manifest
+
+    # Turning the override on must not strand that injected source in game/.
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    removed: list[str] = []
+    assert (
+        remove_bridge_artifacts(
+            tmp_path,
+            expected_session_id=materialized.session_id,
+            removed=removed,
+        )
+        is True
+    )
+
+    assert not owned_source.exists()
+    assert not legacy_manifest.exists()
+    assert f"game/{owned_source.name}" in removed
+    assert remove_bridge_artifacts(tmp_path) is False
+
+
+def test_cleanup_rejects_a_tampered_legacy_manifest_without_deleting(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize
+
+    game = tmp_path / "game"
+    game.mkdir()
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        RenpyProject(tmp_path),
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    owned_source.write_text("user edit that breaks ownership\n", encoding="utf-8")
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+
+    with pytest.raises(RuntimeError, match="owned path"):
+        remove_bridge_artifacts(tmp_path, expected_session_id=materialized.session_id)
+
+    assert owned_source.exists()
+
+
 def test_bridge_session_close_kills_running_game(tmp_path: Path) -> None:
     process = _FakeProcess()
     session = BridgeSession(process, _FakeClient(), tmp_path)
