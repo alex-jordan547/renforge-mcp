@@ -112,6 +112,62 @@ def test_capture_screenshot_reports_a_project_relative_receipt(tmp_path):
     assert not (tmp_path / ".renforge").exists()
 
 
+def test_capture_screenshot_keeps_the_legacy_receipt_when_the_override_is_unset(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from renforge.tool_registration import inspection
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    png = _png_bytes(2, 2, (10, 20, 30, 255))
+
+    def call_logged(**kwargs):
+        return kwargs["fn"](*kwargs["args"], **kwargs["kwargs"])
+
+    context = SimpleNamespace(
+        live=SimpleNamespace(screenshot_png=lambda *args, **kwargs: png),
+        log_tool_call=call_logged,
+        png_content=lambda data: data,
+    )
+    capture = inspection.build_wrappers(context)["renforge_capture_screenshot"]
+
+    out = capture(str(tmp_path), name="shot")
+
+    assert out["ok"] is True
+    assert out["files_touched"] == [".renforge/captures/shot.png"]
+    assert out["relative_path"] == ".renforge/captures/shot.png"
+    assert Path(out["path"]) == tmp_path / ".renforge" / "captures" / "shot.png"
+
+
+def test_estimate_translation_reads_absolute_frames_without_a_project(tmp_path):
+    from types import SimpleNamespace
+
+    from renforge.tool_registration import inspection
+
+    before = tmp_path / "before.png"
+    after = tmp_path / "after.png"
+    before.write_bytes(_png_bytes(8, 8, (10, 20, 30, 255)))
+    after.write_bytes(_png_bytes(8, 8, (10, 20, 30, 255)))
+
+    def call_logged(**kwargs):
+        return kwargs["fn"](*kwargs["args"], **kwargs["kwargs"])
+
+    context = SimpleNamespace(
+        live=SimpleNamespace(),
+        log_tool_call=call_logged,
+        png_content=lambda data: data,
+    )
+    estimate = inspection.build_wrappers(context)["renforge_estimate_translation"]
+
+    out = estimate(before_path=str(before), after_path=str(after))
+
+    assert out["ok"] is True
+    assert out.get("available") is not False
+    assert out["dx"] == 0
+    assert out["dy"] == 0
+
+
 def test_scene_tree_truncates_to_max_items(monkeypatch):
     nodes = [_node("n%d" % i, i, i, 5, 5) for i in range(10)]
     client = _FakeClient(_reply(nodes))

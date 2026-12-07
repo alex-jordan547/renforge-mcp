@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .runtime_paths import ensure_project_state_dir
+from .runtime_paths import ensure_project_state_dir, runtime_override_active
 from .util.files import append_nofollow, ensure_private_directory, write_json_atomic
 
 
@@ -198,16 +198,19 @@ def _prune_files_sidecars(directory: Path) -> None:
 
 def _write_files_sidecar(
     activity_dir: Path,
+    project_root: Path,
     timestamp: int,
     files_touched: list[str],
     files_deleted: list[str],
 ) -> str | None:
-    """Spill the full path lists under the private runtime ``activity-files/`` (0600).
+    """Spill the full path lists under the runtime ``activity-files/`` (0600).
 
     The sidecar is shaped ``{"files_touched": [...], "files_deleted": [...]}``.
-    Returns the absolute runtime sidecar path, or ``None`` when the sidecar
-    cannot be written safely (for example an unsafe directory, wrong DACL or
-    unsupported volume). The compact journal entry is still written either way.
+    Returns the journal pointer to it: the historical project-relative form
+    while ``RENFORGE_RUNTIME_DIR`` is unset, and the absolute runtime path when
+    state lives outside the project. ``None`` when the sidecar cannot be written
+    safely (for example an unsafe directory, wrong DACL or unsupported volume).
+    The compact journal entry is still written either way.
     """
     payload: dict[str, Any] = {
         "files_touched": files_touched,
@@ -222,7 +225,12 @@ def _write_files_sidecar(
     except Exception:
         return None
     _prune_files_sidecars(directory)
-    return path.as_posix()
+    if runtime_override_active():
+        return path.as_posix()
+    try:
+        return path.relative_to(project_root).as_posix()
+    except ValueError:
+        return None
 
 
 def log_tool_call(
@@ -274,7 +282,7 @@ def log_tool_call(
     sidecar_path: str | None = None
     if truncated:
         sidecar_path = _write_files_sidecar(
-            activity_dir, entry["ts"], full_touched, full_deleted
+            activity_dir, root, entry["ts"], full_touched, full_deleted
         )
         if sidecar_path is not None:
             entry["files_touched_file"] = sidecar_path
@@ -295,7 +303,7 @@ def log_tool_call(
     if len(encoded) > _MAX_ACTIVITY_BYTES:
         if sidecar_path is None:
             sidecar_path = _write_files_sidecar(
-                activity_dir, entry["ts"], full_touched, full_deleted
+                activity_dir, root, entry["ts"], full_touched, full_deleted
             )
             if sidecar_path is not None:
                 entry["files_touched_file"] = sidecar_path

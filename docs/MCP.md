@@ -744,8 +744,10 @@ Each per-project runtime `activity.jsonl` entry carries `files_touched_recorded`
 explicit list) plus `files_touched_truncated` (true when only a compact list is
 stored). Entries keep at most 32 paths, and a path longer than 512 characters
 counts as truncated. On truncation the full lists are spilled to
-`files_touched_file` — an absolute path to a 0600 JSON sidecar under the
-per-project runtime `activity-files/` directory, shaped
+`files_touched_file` — a 0600 JSON sidecar pointer under the per-project
+runtime `activity-files/` directory. The pointer is absolute when
+`RENFORGE_RUNTIME_DIR` is set, and keeps the historical project-relative form
+(`.renforge/activity-files/<name>.json`) when it is unset. The sidecar is shaped
 `{"files_touched": [...], "files_deleted": [...]}` with the same path base rules. Only the newest 200 sidecars and at most 50 MiB are kept; older
 ones are pruned after each write, the newest receipt is always kept, and files
 that do not match the sidecar name pattern are never touched. If the sidecar
@@ -770,13 +772,19 @@ injected bridge through `RENFORGE_BRIDGE_CONTROL_DIR`, so the in-game side reads
 exactly what the launcher reserved; when the override is unset it stays at
 `<project>/.renforge/control`.
 
-The screenshot `path` is absolute; `relative_path` is relative to that
-project's runtime directory (for example `captures/shot.png`, or
-`.renforge/captures/shot.png` when the override is unset).
-`renforge_diff_screenshots`, `renforge_estimate_translation` and
-`renforge_find_image_on_screen` accept absolute paths, project-relative paths,
-and receipt `relative_path` values; the project location is tried first and the
-runtime directory second.
+The screenshot `path` is absolute. `relative_path` is relative to that
+project's private runtime directory when the override is set (for example
+`captures/shot.png`), and stays project-relative when it is unset (for example
+`.renforge/captures/shot.png`), so receipts from earlier releases are
+byte-identical. A receipt falls back to its absolute path when the relative form
+would point outside the active base or would resolve to a different project
+file.
+`renforge_diff_screenshots` and `renforge_find_image_on_screen` accept absolute
+paths, project-relative paths, and receipt `relative_path` values; the project
+location is tried first and the runtime directory second.
+`renforge_estimate_translation` is project-independent: it reads only the two
+frames it is given, so its paths stay absolute or relative to the process
+working directory.
 
 Existing copies of these files under `.renforge/` are left untouched. The
 dashboard merges the runtime and legacy activity journals for recent history

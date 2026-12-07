@@ -437,6 +437,27 @@ def test_activity_log_project_swap_cannot_redirect_runtime_state(
     assert not (outside / ".renforge" / "activity.jsonl").exists()
 
 
+def test_activity_log_keeps_the_legacy_sidecar_pointer_when_the_override_is_unset(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    long_path = "game/" + ("d" * 595)
+
+    log_tool_call(
+        tmp_path,
+        "renforge_generate_translations",
+        {"project_path": str(tmp_path)},
+        1.0,
+        {"ok": True, "files_touched": [long_path]},
+    )
+
+    entry = _read_entry(tmp_path)
+    pointer = entry["files_touched_file"]
+    assert not Path(pointer).is_absolute()
+    assert pointer.startswith(".renforge/activity-files/")
+    assert (tmp_path / pointer).is_file()
+
+
 def test_activity_log_prunes_old_sidecars(monkeypatch, tmp_path: Path) -> None:
     from renforge import activity_log as logmod
     from renforge.util.files import ensure_private_directory

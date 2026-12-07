@@ -37,7 +37,8 @@ def build_wrappers(context):
             from ..captures import resolve_image_input
             from ..image_ops import diff_images
 
-            # Receipt relative_path values are runtime-relative, so resolve the
+            # Receipt relative_path values are project-relative while the runtime
+            # override is unset and runtime-relative when it is set, so resolve the
             # project location first and the runtime directory second.
             before = resolve_image_input(project_path, before_path)
             if after_path:
@@ -282,7 +283,11 @@ def build_wrappers(context):
         def _capture() -> dict:
             from io import BytesIO
             from PIL import Image
-            from ..captures import validate_capture_name, write_project_capture
+            from ..captures import (
+                relative_capture_path,
+                validate_capture_name,
+                write_project_capture,
+            )
 
             validate_capture_name(name)
             if width < 0 or height < 0:
@@ -299,10 +304,10 @@ def build_wrappers(context):
                 from ..image_ops import annotate_png
                 png = annotate_png(png, grid=grid, rulers=rulers,
                                    crosshair=(crosshair_x, crosshair_y) if crosshair_x >= 0 else None)
-            runtime_project_root, target = write_project_capture(project_path, name, png)
+            _, target = write_project_capture(project_path, name, png)
             with Image.open(BytesIO(png)) as image:
                 size = {"width": image.width, "height": image.height}
-            relative_path = target.relative_to(runtime_project_root).as_posix()
+            relative_path = relative_capture_path(project_path, target)
             return {"ok": True, "name": name, "path": str(target),
                     "relative_path": relative_path,
                     "files_touched": [relative_path],
@@ -326,14 +331,15 @@ def build_wrappers(context):
     ) -> dict:
         """Estimate stable visual translation between two saved frames."""
         def _estimate() -> dict:
-            from ..captures import resolve_image_input
             from ..image_ops import estimate_translation
             region = None
             if region_width or region_height or region_x or region_y:
                 region = (region_x, region_y, region_width, region_height)
+            # This tool is project-independent: it only reads the two frames the
+            # caller names, so paths stay absolute or process-relative.
             return estimate_translation(
-                resolve_image_input(project_path, before_path),
-                resolve_image_input(project_path, after_path),
+                before_path,
+                after_path,
                 region=region,
                 threshold=threshold,
                 max_shift=max_shift,

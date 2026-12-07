@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,14 @@ def read_recent_activity(project_root: Path, limit: int = 20) -> list[dict[str, 
     if limit <= 0:
         return []
 
-    events: list[tuple[int, dict[str, Any]]] = []
+    # Merge both journals before applying the bounded limit: an older process may
+    # have appended to the legacy journal after the runtime journal was written,
+    # so concatenating the files would drop the newest entries. Keep only the
+    # newest ``limit`` envelopes in a bounded heap, so a long-lived journal costs
+    # O(limit) memory per dashboard poll instead of one envelope per line; the
+    # running index keeps the last-written entry winning the timestamp tie.
+    retained: list[tuple[int, int, dict[str, Any]]] = []
+    sequence = 0
     for path in _journal_paths(project_root):
         try:
             with path.open("r", encoding="utf-8") as fp:
@@ -52,15 +60,17 @@ def read_recent_activity(project_root: Path, limit: int = 20) -> list[dict[str, 
                         timestamp=_coerce_timestamp(payload.get("ts")),
                         payload=payload,
                     )
-                    events.append((int(envelope["timestamp"]), envelope))
+                    rank = (int(envelope["timestamp"]), sequence)
+                    sequence += 1
+                    if len(retained) < limit:
+                        heapq.heappush(retained, (rank[0], rank[1], envelope))
+                    elif (rank[0], rank[1]) > (retained[0][0], retained[0][1]):
+                        heapq.heapreplace(retained, (rank[0], rank[1], envelope))
         except (OSError, UnicodeError):
             continue
 
-    # Merge both journals before applying the bounded limit: an older process may
-    # have appended to the legacy journal after the runtime journal was written,
-    # so concatenating the files would drop the newest entries.
-    events.sort(key=lambda event: event[0])
-    return [envelope for _, envelope in events[-limit:]]
+    retained.sort(key=lambda event: (event[0], event[1]))
+    return [envelope for _, _, envelope in retained]
 
 
 async def tail_activity(project_root: Path, hub: WebSocketHub, stop_event: asyncio.Event) -> None:

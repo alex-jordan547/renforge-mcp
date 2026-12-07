@@ -201,6 +201,40 @@ def test_relative_capture_path_accepts_a_runtime_relative_receipt(monkeypatch, t
     assert resolve_image_input(project, receipt_relative) == capture.resolve()
 
 
+def test_relative_capture_path_keeps_the_project_form_when_the_override_is_unset(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.captures import relative_capture_path, resolve_image_input
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    project = tmp_path / "visual-novel"
+    project.mkdir()
+    _, capture = write_project_capture(project, "frame", b"png")
+
+    receipt_relative = relative_capture_path(project, capture)
+
+    assert receipt_relative == ".renforge/captures/frame.png"
+    assert resolve_image_input(project, receipt_relative) == capture.resolve()
+
+
+def test_relative_capture_path_stays_absolute_when_the_project_holds_the_same_name(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.captures import relative_capture_path, resolve_image_input
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    project = tmp_path / "visual-novel"
+    (project / "captures").mkdir(parents=True)
+    decoy = project / "captures" / "frame.png"
+    decoy.write_bytes(b"decoy")
+    _, capture = write_project_capture(project, "frame", b"png")
+
+    receipt_relative = relative_capture_path(project, capture)
+
+    assert receipt_relative == capture.resolve().as_posix()
+    assert resolve_image_input(project, receipt_relative) == capture.resolve()
+
+
 def test_relative_capture_path_falls_back_to_an_absolute_path(monkeypatch, tmp_path: Path) -> None:
     from renforge.captures import relative_capture_path
 

@@ -999,13 +999,17 @@ def test_lock_file_open_permission_error_is_not_reported_as_contention(
 
 def test_lock_rejects_symlink_without_repair(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
+    project_root.mkdir()
     control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o700)
     victim = tmp_path / "victim"
     victim.write_bytes(b"secret-bytes")
     lock_path = control / "bridge.lock"
-    lock_path.symlink_to(victim)
+    try:
+        lock_path.symlink_to(victim)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover
+        pytest.skip(f"symlinks unavailable on this platform: {exc}")
 
     with pytest.raises(LaunchError) as excinfo:
         ProjectBridgeLock(project_root).acquire()
@@ -1056,6 +1060,7 @@ def test_preplanted_unsafe_bridge_info_fails_closed_without_unlink(
 
 def test_lock_rejects_world_writable_control_dir(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
+    project_root.mkdir()
     control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o777)

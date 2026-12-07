@@ -29,6 +29,15 @@ def _configured_runtime_root() -> str | None:
     return configured or None
 
 
+def runtime_override_active() -> bool:
+    """Return whether ``RENFORGE_RUNTIME_DIR`` moves state out of the project.
+
+    Public receipts depend on this mode: the unset layout keeps historical
+    project-relative paths, and a configured root stays private and absolute.
+    """
+    return _configured_runtime_root() is not None
+
+
 def _windows_user_digest(identity: str) -> str:
     """Return a stable, non-reversible discriminator for a Windows temp fallback."""
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
