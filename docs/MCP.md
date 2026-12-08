@@ -538,7 +538,7 @@ guards: each capture hashes a new frame.
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
 | `renforge_click_at` | Click `logical` or `screenshot` coordinates, with `expected_frame_id` and `expected_state` guards. |
 | `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. |
-| `renforge_capture_screenshot` | Persist the current frame as a named PNG under the per-project runtime `captures/` directory and return its absolute `path`, runtime-relative `relative_path`, SHA-256, and dimensions for later diff/translation tools. |
+| `renforge_capture_screenshot` | Persist the current frame as a named PNG under the per-project runtime `captures/` directory and return its absolute `path`, a receipt `relative_path` (absolute when `RENFORGE_RUNTIME_DIR` is set, the project-relative `.renforge/captures/...` form when it is unset), SHA-256, and dimensions for later diff/translation tools. |
 | `renforge_estimate_translation` | Estimate `dx`/`dy` between two saved PNGs with Pillow, returning `confidence`, `support`, and explicit unavailability when the measure is ambiguous. Search work is bounded; use a tighter region or lower `max_shift` when needed. |
 | `renforge_find_image_on_screen` | Locate a local PNG template in the current frame and return confidence, bounds, center, and frame guard. |
 | `renforge_get_displayable_bounds` | Report the logical bounds and center where a shown image tag was rendered. |
@@ -723,8 +723,10 @@ return `files_deleted`. A cleanup that fails part-way still lists the paths that
 are actually gone, and `failed` names the resource it could not finish. Paths inside the project are project-relative POSIX
 (for example `game/screens.rpy`, `game/tl/french`, or `dialogue.txt`); paths
 outside the project (an external build destination or Ren'Py's savedir) stay
-absolute. Named screenshots are the exception: `files_touched` uses the same
-runtime-relative `captures/...` path as the screenshot `relative_path`. A tool that cannot enumerate its outputs — `renforge_launch`, lint
+absolute. Named screenshots are the exception: `files_touched` repeats the
+screenshot `relative_path` verbatim — the absolute runtime path while
+`RENFORGE_RUNTIME_DIR` is set, and the project-relative `.renforge/captures/...`
+form while it is unset. A tool that cannot enumerate its outputs — `renforge_launch`, lint
 analysis, a failed build or translation, or a build that used Ren'Py's default
 destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
@@ -772,6 +774,15 @@ injected bridge through `RENFORGE_BRIDGE_CONTROL_DIR`, so the in-game side reads
 exactly what the launcher reserved; when the override is unset it stays at
 `<project>/.renforge/control`.
 
+One lock is deliberately independent of the override: a per-project
+coordination lock under the platform-default runtime root
+(`coordination/<project-hash>.lock`). When two launches of one project disagree
+about `RENFORGE_RUNTIME_DIR`, their control directories differ, so without a
+shared lock both would believe they own the project and could corrupt the one
+transaction tree they do share. `RENFORGE_COORDINATION_DIR` moves that lock for
+tests and sandboxes; every session that must exclude the others has to share
+its value.
+
 The screenshot `path` is absolute. `relative_path` stays project-relative when
 the override is unset (for example `.renforge/captures/shot.png`), so receipts
 from earlier releases are byte-identical, and is the absolute runtime path when
@@ -792,7 +803,9 @@ validates its ownership digests, and removes only the `game/` files and bridge
 metadata it lists, so an injected bridge never survives as an orphan. While a
 session that started without the override is still running, a launch with the
 override on is refused with `BRIDGE_PROJECT_LOCKED` before any cleanup, because
-its injected files are live rather than leftover.
+its injected files are live rather than leftover. The coordination lock covers
+the reverse direction too: a launch without the override is refused while a
+configured session holds the project.
 Existing copies of these files under `.renforge/` are left untouched. The
 dashboard merges the runtime and legacy activity journals for recent history
 (ordered by timestamp, then bounded) and tails both, so an older RenForge
