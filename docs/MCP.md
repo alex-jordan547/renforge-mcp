@@ -772,24 +772,27 @@ injected bridge through `RENFORGE_BRIDGE_CONTROL_DIR`, so the in-game side reads
 exactly what the launcher reserved; when the override is unset it stays at
 `<project>/.renforge/control`.
 
-The screenshot `path` is absolute. `relative_path` is relative to that
-project's private runtime directory when the override is set (for example
-`captures/shot.png`), and stays project-relative when it is unset (for example
-`.renforge/captures/shot.png`), so receipts from earlier releases are
-byte-identical. A receipt falls back to its absolute path when the relative form
-would point outside the active base or would resolve to a different project
-file.
+The screenshot `path` is absolute. `relative_path` stays project-relative when
+the override is unset (for example `.renforge/captures/shot.png`), so receipts
+from earlier releases are byte-identical, and is the absolute runtime path when
+it is set. A relative receipt could be redirected by a project file that appears
+later, because callers try the project location first; the hashed runtime layout
+already keeps the project path out of the directory name, so the absolute form
+carries nothing the `path` field does not.
 `renforge_diff_screenshots` and `renforge_find_image_on_screen` accept absolute
-paths, project-relative paths, and receipt `relative_path` values; the project
-location is tried first and the runtime directory second.
+paths and project-relative paths; the project location is tried first and the
+runtime directory second.
 `renforge_estimate_translation` is project-independent: it reads only the two
 frames it is given, so its paths stay absolute or relative to the process
 working directory.
 
 When the override turns on after a session ended, bridge cleanup reads that
 session's manifest from the project-local `.renforge/control/` directory too,
-validates its ownership digests, and removes only the `game/` files it lists,
-so an injected bridge never survives as an orphan.
+validates its ownership digests, and removes only the `game/` files and bridge
+metadata it lists, so an injected bridge never survives as an orphan. While a
+session that started without the override is still running, a launch with the
+override on is refused with `BRIDGE_PROJECT_LOCKED` before any cleanup, because
+its injected files are live rather than leftover.
 Existing copies of these files under `.renforge/` are left untouched. The
 dashboard merges the runtime and legacy activity journals for recent history
 (ordered by timestamp, then bounded) and tails both, so an older RenForge
@@ -800,7 +803,9 @@ ties. New writes go only to the runtime location.
 The following state remains project-local by design:
 
 - `.renforge/editor-transactions/` and shadow copies — transaction replacement
-  requires the source and destination to be on the same volume.
+  requires the source and destination to be on the same volume. The directory
+  is created on the first staged transaction, so launch → capture → activity →
+  stop writes nothing under `<project>/.renforge/` when the override is set.
 - `.renforge/scenes/` — scene snapshots are intentional regression baselines
   that projects may commit.
 - `.renforge/policy.json` — user-authored project configuration.

@@ -187,7 +187,9 @@ def test_project_identity_accepts_surrogate_escaped_paths(monkeypatch, tmp_path:
     assert runtime.is_relative_to(runtime_root())
 
 
-def test_relative_capture_path_accepts_a_runtime_relative_receipt(monkeypatch, tmp_path: Path) -> None:
+def test_relative_capture_path_keeps_a_configured_receipt_absolute(
+    monkeypatch, tmp_path: Path
+) -> None:
     from renforge.captures import relative_capture_path, resolve_image_input
 
     monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
@@ -195,10 +197,25 @@ def test_relative_capture_path_accepts_a_runtime_relative_receipt(monkeypatch, t
     project.mkdir()
     _, capture = write_project_capture(project, "frame", b"png")
 
-    receipt_relative = relative_capture_path(project, capture)
+    receipt = relative_capture_path(project, capture)
 
-    assert receipt_relative == "captures/frame.png"
-    assert resolve_image_input(project, receipt_relative) == capture.resolve()
+    # A relative receipt would resolve project-first, so a project file created
+    # later could redirect it; the configured receipt is absolute instead.
+    assert receipt == capture.resolve().as_posix()
+    assert resolve_image_input(project, receipt) == capture.resolve()
+
+
+def test_resolve_image_input_still_accepts_a_manual_runtime_relative_path(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.captures import resolve_image_input
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    project = tmp_path / "visual-novel"
+    project.mkdir()
+    _, capture = write_project_capture(project, "frame", b"png")
+
+    assert resolve_image_input(project, "captures/frame.png") == capture.resolve()
 
 
 def test_relative_capture_path_keeps_the_project_form_when_the_override_is_unset(
@@ -217,22 +234,23 @@ def test_relative_capture_path_keeps_the_project_form_when_the_override_is_unset
     assert resolve_image_input(project, receipt_relative) == capture.resolve()
 
 
-def test_relative_capture_path_stays_absolute_when_the_project_holds_the_same_name(
+def test_a_stored_receipt_cannot_be_redirected_by_a_later_project_file(
     monkeypatch, tmp_path: Path
 ) -> None:
     from renforge.captures import relative_capture_path, resolve_image_input
 
     monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
     project = tmp_path / "visual-novel"
-    (project / "captures").mkdir(parents=True)
-    decoy = project / "captures" / "frame.png"
-    decoy.write_bytes(b"decoy")
+    project.mkdir()
     _, capture = write_project_capture(project, "frame", b"png")
+    receipt = relative_capture_path(project, capture)
 
-    receipt_relative = relative_capture_path(project, capture)
+    # The project gains a same-named file after the receipt was stored.
+    decoy_dir = project / "captures"
+    decoy_dir.mkdir()
+    (decoy_dir / "frame.png").write_bytes(b"decoy")
 
-    assert receipt_relative == capture.resolve().as_posix()
-    assert resolve_image_input(project, receipt_relative) == capture.resolve()
+    assert resolve_image_input(project, receipt) == capture.resolve()
 
 
 def test_relative_capture_path_falls_back_to_an_absolute_path(monkeypatch, tmp_path: Path) -> None:

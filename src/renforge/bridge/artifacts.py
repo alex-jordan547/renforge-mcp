@@ -14,9 +14,8 @@ from typing import Any, Final, Iterable, Mapping
 
 from renforge.bridge.client import BridgeProtocolError
 from renforge.bridge.control import (
-    bridge_info_path,
     ensure_control_dir,
-    read_bridge_info,
+    read_bridge_info_at,
 )
 from renforge.launch_env import LaunchError
 from renforge.project import RenpyProject
@@ -819,8 +818,11 @@ def _validate_owned_bridge_info(
     project_root: Path,
     *,
     expected_session_id: str | None,
+    control_dir: Path | None = None,
 ) -> Path | None:
-    info_path = bridge_info_path(project_root)
+    # The metadata lives next to the manifest that was loaded: a session that
+    # started before the runtime override keeps both in the project.
+    info_path = (control_dir or bridge_control_dir(project_root)) / _BRIDGE_INFO_BASENAME
     try:
         info_path.lstat()
     except FileNotFoundError:
@@ -833,7 +835,8 @@ def _validate_owned_bridge_info(
             suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
         )
     try:
-        read_bridge_info(
+        read_bridge_info_at(
+            info_path,
             project_root,
             require_ready=False,
             expected_session_id=expected_session_id,
@@ -855,10 +858,12 @@ def _remove_owned_bridge_info(
     *,
     expected_session_id: str | None,
     removed: list[str] | None = None,
+    control_dir: Path | None = None,
 ) -> None:
     info_path = _validate_owned_bridge_info(
         project_root,
         expected_session_id=expected_session_id,
+        control_dir=control_dir,
     )
     if info_path is None:
         return
@@ -874,6 +879,7 @@ def _validate_cleanup_targets(
     manifest: Mapping[str, Any],
     *,
     remove_bridge_info: bool,
+    control_dir: Path,
 ) -> None:
     game_dir = root / "game"
     for entry in manifest["sources"]:
@@ -890,6 +896,7 @@ def _validate_cleanup_targets(
         _validate_owned_bridge_info(
             root,
             expected_session_id=str(manifest["session_id"]),
+            control_dir=control_dir,
         )
 
 
@@ -920,11 +927,13 @@ def remove_owned_artifacts(
         # No schema-3 ownership — never delete unowned fixed names or legacy files.
         return False
     manifest, manifest_path = loaded
+    control_dir = manifest_path.parent
 
     _validate_cleanup_targets(
         root,
         manifest,
         remove_bridge_info=remove_bridge_info,
+        control_dir=control_dir,
     )
 
     game_dir = root / "game"
@@ -967,6 +976,7 @@ def remove_owned_artifacts(
             root,
             expected_session_id=str(manifest["session_id"]),
             removed=removed,
+            control_dir=control_dir,
         )
 
     # Remove the manifest that was actually loaded: with the runtime override

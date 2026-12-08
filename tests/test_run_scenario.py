@@ -82,7 +82,9 @@ def test_run_scenario_failure_collects_diagnostics(monkeypatch, tmp_path):
     assert result["ok"] is False
     assert result["failed_step"] == 0
     assert "diagnostics" in result["steps"][0] or "screenshot" in result
-    assert result["files_touched"] == ["captures/scenario-failure-step-0.png"]
+    assert result["files_touched"] == [
+        (captures_dir(tmp_path) / "scenario-failure-step-0.png").as_posix()
+    ]
 
 
 def test_run_scenario_capture_rejects_parent_traversal(monkeypatch, tmp_path):
@@ -140,7 +142,7 @@ def test_run_scenario_capture_overwrites_only_named_file_in_capture_directory(
 
     assert result["ok"] is True
     assert result["steps"][0]["path"] == str(target)
-    assert result["files_touched"] == ["captures/frame.png"]
+    assert result["files_touched"] == [target.as_posix()]
     assert target.read_bytes() == b"new"
     assert sibling.read_bytes() == b"keep"
 

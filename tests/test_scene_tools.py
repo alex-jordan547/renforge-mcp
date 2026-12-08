@@ -106,8 +106,9 @@ def test_capture_screenshot_reports_a_project_relative_receipt(tmp_path):
     out = capture(str(tmp_path), name="shot")
 
     assert out["ok"] is True
-    assert out["files_touched"] == ["captures/shot.png"]
-    assert out["relative_path"] == "captures/shot.png"
+    assert out["files_touched"] == [out["relative_path"]]
+    assert Path(out["relative_path"]) == captures_dir(tmp_path) / "shot.png"
+    assert Path(out["relative_path"]).is_absolute()
     assert Path(out["path"]) == captures_dir(tmp_path) / "shot.png"
     assert not (tmp_path / ".renforge").exists()
 

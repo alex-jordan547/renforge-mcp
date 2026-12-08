@@ -120,9 +120,30 @@ def read_bridge_info(
     """Read and validate private bridge metadata for *project_root*."""
     root = _canonical_project_root(project_root)
     validate_control_dir(root)
-    path = bridge_info_path(root)
+    return read_bridge_info_at(
+        bridge_info_path(root),
+        root,
+        require_ready=require_ready,
+        expected_session_id=expected_session_id,
+    )
+
+
+def read_bridge_info_at(
+    path: Path,
+    project_root: Path,
+    *,
+    require_ready: bool = True,
+    expected_session_id: str | None = None,
+) -> BridgeInfo:
+    """Read and validate bridge metadata from an explicit path.
+
+    Cleanup uses this for a session that published its metadata under the
+    historical project-local control directory instead of the runtime one; the
+    metadata itself is validated exactly as for the runtime location.
+    """
+    root = _canonical_project_root(project_root)
     try:
-        raw = read_regular_file_nofollow(path, max_bytes=_BRIDGE_INFO_MAX_BYTES)
+        raw = read_regular_file_nofollow(Path(path), max_bytes=_BRIDGE_INFO_MAX_BYTES)
     except PrivatePathError as exc:
         raise BridgeProtocolError(_VALIDATION_MESSAGE) from exc
 
@@ -253,6 +274,7 @@ __all__ = [
     "bridge_info_path",
     "ensure_control_dir",
     "read_bridge_info",
+    "read_bridge_info_at",
     "validate_control_dir",
     "write_starting_bridge_info",
 ]

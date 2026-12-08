@@ -14,6 +14,7 @@ import os
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys  # retained for tests that patch renforge.bridge.launcher.sys
 import threading
@@ -29,7 +30,11 @@ from ..launch_env import (
     resolve_display_strategy,
 )
 from ..project import RenpyProject
-from ..runtime_paths import bridge_control_dir
+from ..runtime_paths import (
+    bridge_control_dir,
+    legacy_project_state_path,
+    runtime_override_active,
+)
 from ..save_isolation import LaunchIsolation, resolve_launch_isolation
 from ..sdk import RenpySdk
 from .artifacts import (
@@ -350,6 +355,51 @@ class ProjectBridgeLock:
 
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+
+
+def project_local_session_active(project_root: Path) -> bool:
+    """Return whether a session still owns the project-local bridge lock.
+
+    A session that started while ``RENFORGE_RUNTIME_DIR`` was unset locks
+    ``<project>/.renforge/control/bridge.lock``, which the runtime control
+    directory cannot see. Cleanup must not delete that session's injected files,
+    so the launch path probes the legacy lock before touching artifacts.
+
+    The probe opens the existing lock file read-write but never creates, truncates
+    or rewrites it; it takes the lock and releases it immediately. An empty file
+    counts as free because a holder writes its byte before locking.
+    """
+    if not runtime_override_active():
+        return False
+    lock_path = legacy_project_state_path(project_root, "control", "bridge.lock")
+    try:
+        st = lock_path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        # An unsafe leftover is a control-directory problem, not a live session.
+        return False
+    try:
+        handle = lock_path.open("r+b")
+    except OSError:
+        return False
+    try:
+        if handle.seek(0, os.SEEK_END) == 0:
+            return False
+        try:
+            ProjectBridgeLock._lock_file(handle)
+        except OSError as exc:
+            return ProjectBridgeLock._is_lock_contention(exc)
+        try:
+            ProjectBridgeLock._unlock_file(handle)
+        except OSError:
+            pass
+        return False
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
 
 
 _DEFERRED_LOCKS: set[ProjectBridgeLock] = set()
@@ -1252,7 +1302,25 @@ def launch_with_bridge(
     project_lock = ProjectBridgeLock(project.root)
     project_lock.acquire()
     editor_coordinator: EditorCoordinator | None = None
+    legacy_session_running = False
     try:
+        # The runtime lock cannot see a session that started before the override,
+        # so refuse while that session still holds its project-local lock: its
+        # injected sources are live files, not leftovers to clean up.
+        if project_local_session_active(project.root):
+            legacy_session_running = True
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCKED",
+                (
+                    "A bridge session started without RENFORGE_RUNTIME_DIR is still "
+                    f"active for {project.root}."
+                ),
+                phase="acquiring_project_lock",
+                suggested_fix=(
+                    "Stop that session before launching with the runtime override; "
+                    "its bridge lock lives in <project>/.renforge/control/."
+                ),
+            )
         remove_bridge_artifacts(project.root)
         editor_endpoint: EditorEndpoint | None = None
         if editor:
@@ -1288,6 +1356,11 @@ def launch_with_bridge(
             except Exception:
                 pass
         if project_lock.is_deferred:
+            raise
+        if legacy_session_running:
+            # Refused before any artifact was touched: release and leave the
+            # running session's files exactly as they are.
+            project_lock.release()
             raise
         try:
             if project_lock.owned_session_id is not None:
@@ -1399,5 +1472,6 @@ __all__ = [
     "ProjectBridgeLock",
     "launch_with_bridge",
     "normalize_language",
+    "project_local_session_active",
     "remove_bridge_artifacts",
 ]

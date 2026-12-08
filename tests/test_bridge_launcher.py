@@ -531,8 +531,15 @@ def test_cleanup_reaches_a_legacy_manifest_after_the_override_turns_on(
     )
     owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
     legacy_manifest = legacy_project_state_path(tmp_path, "control", "artifacts.json")
+    _write_bridge_info(
+        tmp_path,
+        token=_valid_token("legacy-cleanup"),
+        session_id=materialized.session_id,
+    )
+    legacy_info = legacy_project_state_path(tmp_path, "control", "bridge.json")
     assert owned_source.exists()
     assert legacy_manifest.exists()
+    assert legacy_info.exists()
     assert artifacts_path(tmp_path) == legacy_manifest
 
     # Turning the override on must not strand that injected source in game/.
@@ -549,6 +556,9 @@ def test_cleanup_reaches_a_legacy_manifest_after_the_override_turns_on(
 
     assert not owned_source.exists()
     assert not legacy_manifest.exists()
+    # The metadata that sat beside the manifest is cleaned with it, so no
+    # ownership record is left without a manifest referencing it.
+    assert not legacy_info.exists()
     assert f"game/{owned_source.name}" in removed
     assert remove_bridge_artifacts(tmp_path) is False
 
@@ -1047,6 +1057,67 @@ def test_failed_launch_escalates_to_kill_before_releasing_lock(
     monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
     session = launch_with_bridge(sdk, project)
     session.close(timeout=0.01)
+
+
+def test_project_local_lock_probe_sees_a_running_legacy_session(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.launcher import project_local_session_active
+    from renforge.runtime_paths import legacy_project_state_path
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    legacy_lock = ProjectBridgeLock(project_root)
+    legacy_lock.acquire()
+    try:
+        monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+        assert legacy_project_state_path(
+            project_root, "control", "bridge.lock"
+        ).exists()
+        assert project_local_session_active(project_root) is True
+    finally:
+        legacy_lock.release()
+
+    assert project_local_session_active(project_root) is False
+
+
+def test_launch_with_override_refuses_while_a_project_local_session_runs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize
+    from renforge.runtime_paths import legacy_project_state_path
+
+    project, sdk, project_root = _make_project(tmp_path)
+    game = project_root / "game"
+    (game / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        project,
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    legacy_manifest = legacy_project_state_path(project_root, "control", "artifacts.json")
+
+    legacy_lock = ProjectBridgeLock(project_root)
+    legacy_lock.acquire()
+    try:
+        monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+        with pytest.raises(LaunchError) as excinfo:
+            launch_with_bridge(sdk, project)
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        assert excinfo.value.phase == "acquiring_project_lock"
+    finally:
+        legacy_lock.release()
+
+    # The live session's files are still there: the refusal happens before any
+    # artifact cleanup, so an override switch cannot eat a running session.
+    assert owned_source.exists()
+    assert legacy_manifest.exists()
 
 
 def test_lock_file_open_permission_error_is_not_reported_as_contention(

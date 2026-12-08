@@ -47,43 +47,36 @@ def relative_capture_path(project_path: str | Path, path: str | Path) -> str:
 
     With ``RENFORGE_RUNTIME_DIR`` unset the receipt keeps the historical
     project-relative form (``.renforge/captures/shot.png``), so journals, callers
-    and documentation from earlier releases stay byte-identical. With the
-    override set it is relative to the project's private runtime directory
-    (``captures/shot.png``), because that absolute location must not leak the
-    project path.
+    and documentation from earlier releases stay byte-identical.
+
+    With the override set the receipt is the absolute runtime path. Callers
+    resolve project-relative names before runtime ones, so a relative receipt
+    could be redirected by a project file that appears later; the hashed runtime
+    layout already keeps the project path out of the directory name, and the
+    receipt's ``path`` field is absolute in both modes anyway.
 
     Both operands are resolved and normalized so a runtime root that contains a
     symlink or a relative component still matches the written target. A capture
-    outside the active base falls back to its absolute POSIX path, and so does a
-    runtime-relative receipt that would resolve to a *different* file in the
-    project: callers try the project location first, so that form would otherwise
-    select the wrong image.
+    outside the project falls back to its absolute POSIX path, which matches the
+    documented write-receipt base rules.
     """
     project_root = Path(project_path).expanduser().resolve()
     target = Path(path).expanduser().resolve()
-    if not runtime_override_active():
-        try:
-            return target.relative_to(project_root).as_posix()
-        except ValueError:
-            return target.as_posix()
-    runtime_project_root = project_runtime_dir(project_root).resolve()
+    if runtime_override_active():
+        return target.as_posix()
     try:
-        relative = target.relative_to(runtime_project_root).as_posix()
+        return target.relative_to(project_root).as_posix()
     except ValueError:
         return target.as_posix()
-    project_collision = project_root / relative
-    if project_collision.exists() and project_collision.resolve() != target:
-        return target.as_posix()
-    return relative
 
 
 def resolve_image_input(project_path: str | Path, value: str | Path) -> Path:
     """Resolve a screenshot input against the project, then its runtime directory.
 
-    Absolute inputs are returned unchanged. Relative inputs keep working for
-    project-relative paths (for example ``.renforge/captures/shot.png``) and also
-    resolve receipt ``relative_path`` values, which are project-relative while
-    ``RENFORGE_RUNTIME_DIR`` is unset and runtime-relative when it is set.
+    Absolute inputs are returned unchanged. Relative inputs are tried against the
+    project first and the runtime directory second, so project-relative names
+    such as ``.renforge/captures/shot.png`` keep working. Receipts are absolute
+    while ``RENFORGE_RUNTIME_DIR`` is set, so they never depend on that order.
     """
     candidate = Path(value).expanduser()
     if candidate.is_absolute():
