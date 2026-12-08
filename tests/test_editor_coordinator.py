@@ -555,9 +555,10 @@ def test_commit_dry_run_returns_diff_without_side_effects(tmp_path: Path) -> Non
             )
 
             # A dry run must not write source, register a transaction, or
-            # persist a transaction directory/manifest for the attempt.
+            # persist a transaction directory/manifest for the attempt. The
+            # transaction root is created lazily, so it need not exist yet.
             assert source.read_bytes() == baseline
-            assert list(transaction_root.iterdir()) == []
+            assert not transaction_root.exists() or list(transaction_root.iterdir()) == []
             assert coordinator._transactions == {}
 
             real = _commit(
@@ -759,7 +760,7 @@ def test_commit_refuses_target_outside_write_scope_before_persisting(
             assert "script.rpy" in refused["error"]["message"]
             assert "screens/*.rpy" in refused["error"]["message"]
             assert source.read_bytes() == baseline
-            assert list(transaction_root.iterdir()) == []
+            assert not transaction_root.exists() or list(transaction_root.iterdir()) == []
 
             # Unset scope keeps the old behavior on a retry of the same analysis.
             monkeypatch.delenv("RENFORGE_ALLOW_PATHS")
@@ -842,7 +843,7 @@ def test_style_backed_commit_refuses_gui_rpy_outside_write_scope(
             assert "screens.rpy" in refused["error"]["message"]
             assert screens.read_text(encoding="utf-8") == screens_text
             assert gui.read_bytes() == gui_baseline
-            assert list(transaction_root.iterdir()) == []
+            assert not transaction_root.exists() or list(transaction_root.iterdir()) == []
     finally:
         coordinator.close()
 
@@ -1000,7 +1001,7 @@ def test_commit_refuses_invalid_write_scope_before_persisting(
             assert refused["error"]["code"] == "PATH_SCOPE_INVALID"
             assert "RENFORGE_ALLOW_PATHS" in refused["error"]["message"]
             assert source.read_bytes() == baseline
-            assert list(transaction_root.iterdir()) == []
+            assert not transaction_root.exists() or list(transaction_root.iterdir()) == []
     finally:
         coordinator.close()
 
@@ -5249,3 +5250,38 @@ def test_project_relative_receipt_anchors_relative_paths_to_the_project(tmp_path
         ".renforge/scenes/a.json"
     )
     assert _project_relative_path(project, outside) == outside.resolve().as_posix()
+
+
+def test_transaction_root_is_created_on_first_use(tmp_path: Path) -> None:
+    from renforge.editor.coordinator import _TransactionRecord
+    from renforge.util.files import sha256_bytes
+
+    project, source = _make_project(tmp_path)
+    coordinator = EditorCoordinator(project, _make_sdk(tmp_path))
+    transaction_root = coordinator._transaction_root
+    try:
+        # Opening a project must not write under it: the override moves runtime
+        # state out, and the transaction root stays in-tree only for the volume
+        # requirement of the replacement it will stage.
+        assert not transaction_root.exists()
+        assert not (project.root / ".renforge").exists()
+
+        original = source.read_bytes()
+        staged = b"label start:\n    return\n"
+        coordinator._persist_transaction(
+            _TransactionRecord(
+                transaction_id="a" * 32,
+                source_relative_path="script.rpy",
+                source_absolute_path=source,
+                original_bytes=original,
+                staged_bytes=staged,
+                original_sha256=sha256_bytes(original),
+                staged_sha256=sha256_bytes(staged),
+                generation=0,
+                expected_targets=[],
+            )
+        )
+
+        assert (transaction_root / ("a" * 32) / "manifest.json").is_file()
+    finally:
+        coordinator.close()
