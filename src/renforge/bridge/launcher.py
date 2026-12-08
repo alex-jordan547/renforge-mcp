@@ -366,8 +366,9 @@ def project_local_session_active(project_root: Path) -> bool:
     so the launch path probes the legacy lock before touching artifacts.
 
     The probe opens the existing lock file read-write but never creates, truncates
-    or rewrites it; it takes the lock and releases it immediately. An empty file
-    counts as free because a holder writes its byte before locking.
+    or rewrites it; it takes the lock and releases it immediately. On Windows a
+    holder writes its byte before locking, so an empty file counts as free there;
+    POSIX keeps the file empty and the lock alone decides.
     """
     if not runtime_override_active():
         return False
@@ -384,7 +385,7 @@ def project_local_session_active(project_root: Path) -> bool:
     except OSError:
         return False
     try:
-        if handle.seek(0, os.SEEK_END) == 0:
+        if os.name == "nt" and handle.seek(0, os.SEEK_END) == 0:
             return False
         try:
             ProjectBridgeLock._lock_file(handle)
