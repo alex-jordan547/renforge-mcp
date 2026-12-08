@@ -1120,6 +1120,55 @@ def test_launch_with_override_refuses_while_a_project_local_session_runs(
     assert legacy_manifest.exists()
 
 
+def test_coordination_lock_excludes_sessions_across_runtime_modes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.runtime_paths import project_coordination_lock_path
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime-a"))
+    configured = ProjectBridgeLock(project_root)
+    configured.acquire()
+    try:
+        assert configured.coordination_path == project_coordination_lock_path(project_root)
+        assert not configured.coordination_path.is_relative_to(project_root)
+
+        monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+        legacy = ProjectBridgeLock(project_root)
+        with pytest.raises(LaunchError) as excinfo:
+            legacy.acquire()
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        # The refusal happens before either control directory is touched.
+        assert not (project_root / ".renforge").exists()
+    finally:
+        configured.release()
+
+    after = ProjectBridgeLock(project_root)
+    after.acquire()
+    after.release()
+
+
+def test_launch_without_override_refuses_while_a_configured_session_runs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    project, sdk, project_root = _make_project(tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+
+    configured = ProjectBridgeLock(project_root)
+    configured.acquire()
+    try:
+        monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+        with pytest.raises(LaunchError) as excinfo:
+            launch_with_bridge(sdk, project)
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        assert not (project_root / ".renforge" / "control" / "bridge.lock").exists()
+    finally:
+        configured.release()
+
+
 def test_lock_file_open_permission_error_is_not_reported_as_contention(
     monkeypatch, tmp_path: Path
 ) -> None:

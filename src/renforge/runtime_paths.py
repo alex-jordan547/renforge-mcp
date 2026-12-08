@@ -43,19 +43,8 @@ def _windows_user_digest(identity: str) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
 
 
-def runtime_root() -> Path:
-    """Return the configured or platform-default RenForge runtime root.
-
-    ``RENFORGE_RUNTIME_DIR`` overrides the root for the dashboard registry and for
-    per-project runtime state. The platform defaults intentionally match the
-    dashboard registry location. A configured override is resolved so a symlinked
-    or ``..``-containing value cannot defeat the no-follow checks applied to the
-    directories derived from it.
-    """
-    configured = _configured_runtime_root()
-    if configured:
-        return Path(configured).expanduser().resolve()
-
+def _default_runtime_root() -> Path:
+    """Return the platform default runtime root, ignoring any override."""
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "RenForge" / "runtime"
 
@@ -72,6 +61,52 @@ def runtime_root() -> Path:
         return Path(xdg) / "renforge"
     uid = os.getuid() if hasattr(os, "getuid") else "user"
     return Path(tempfile.gettempdir()) / f"renforge-{uid}"
+
+
+def runtime_root() -> Path:
+    """Return the configured or platform-default RenForge runtime root.
+
+    ``RENFORGE_RUNTIME_DIR`` overrides the root for the dashboard registry and for
+    per-project runtime state. The platform defaults intentionally match the
+    dashboard registry location. A configured override is resolved so a symlinked
+    or ``..``-containing value cannot defeat the no-follow checks applied to the
+    directories derived from it.
+    """
+    configured = _configured_runtime_root()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return _default_runtime_root()
+
+
+COORDINATION_DIRNAME = "coordination"
+
+
+def coordination_root() -> Path:
+    """Return the root for cross-configuration per-project coordination locks.
+
+    ``RENFORGE_RUNTIME_DIR`` moves per-mode state, so it must not move this: two
+    sessions for one project have to find the same lock even when only one of them
+    sets the variable, because their per-mode control directories differ.
+    ``RENFORGE_COORDINATION_DIR`` is an explicit override for tests and sandboxes;
+    every session that must exclude the others has to share its value.
+    """
+    override = os.environ.get("RENFORGE_COORDINATION_DIR")
+    if override is not None:
+        override = override.strip()
+        if override:
+            return Path(override).expanduser().resolve()
+    return _default_runtime_root() / COORDINATION_DIRNAME
+
+
+def project_coordination_lock_path(project: str | Path) -> Path:
+    """Return the configuration-independent lock path for one project.
+
+    The name is a hash of the canonical project path, so the layout exposes no
+    project name. The path deliberately ignores ``RENFORGE_RUNTIME_DIR``.
+    """
+    canonical = Path(project).expanduser().resolve()
+    identity = os.fsencode(os.path.normcase(str(canonical)))
+    return coordination_root() / f"{hashlib.sha256(identity).hexdigest()}.lock"
 
 
 def project_runtime_dir(project: str | Path) -> Path:

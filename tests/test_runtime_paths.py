@@ -322,3 +322,18 @@ def test_configured_runtime_dir_keeps_launch_state_out_of_the_project(
 
     assert (bridge_control_dir(project) / "bridge.json").is_file()
     assert not (project / ".renforge").exists()
+
+
+def test_coordination_root_ignores_the_runtime_override(monkeypatch, tmp_path: Path) -> None:
+    from renforge.runtime_paths import coordination_root, project_coordination_lock_path
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "custom-runtime"))
+    monkeypatch.setenv("RENFORGE_COORDINATION_DIR", str(tmp_path / "coordination"))
+    project = tmp_path / "visual-novel"
+    project.mkdir()
+
+    assert coordination_root() == (tmp_path / "coordination").resolve()
+    lock = project_coordination_lock_path(project)
+    assert lock.parent == coordination_root()
+    assert lock.name.endswith(".lock")
+    assert "visual-novel" not in lock.as_posix()

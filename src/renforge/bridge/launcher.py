@@ -33,6 +33,7 @@ from ..project import RenpyProject
 from ..runtime_paths import (
     bridge_control_dir,
     legacy_project_state_path,
+    project_coordination_lock_path,
     runtime_override_active,
 )
 from ..save_isolation import LaunchIsolation, resolve_launch_isolation
@@ -45,7 +46,7 @@ from .artifacts import (
 from .client import BridgeClient, BridgeConfig, BridgeProtocolError
 from .control import ensure_control_dir, read_bridge_info, write_starting_bridge_info
 from ..editor import BridgeRuntimeProbe, EditorCoordinator, EditorEndpoint
-from ..util.files import PrivatePathError
+from ..util.files import PrivatePathError, ensure_private_directory
 
 _BRIDGE_RESOURCE: Path = Path(__file__).parent / "bridge.rpy"
 _EDITOR_RESOURCE: Path = Path(__file__).parent / "editor.rpy"
@@ -81,13 +82,27 @@ class ProjectBridgeLock:
     def __init__(self, project_root: Path):
         self.project_root = Path(project_root)
         self.path = bridge_control_dir(self.project_root) / "bridge.lock"
+        self.coordination_path = project_coordination_lock_path(self.project_root)
         self._file: Any | None = None
+        self._coordination_file: Any | None = None
         self.is_deferred = False
         self.owned_session_id: str | None = None
 
     def acquire(self) -> None:
         if self._file is not None:
             return
+        # The mode-independent lock comes first: RENFORGE_RUNTIME_DIR moves the
+        # per-mode control directory, so one project could otherwise have two
+        # "exclusive" sessions that never see each other and corrupt one shared
+        # transaction tree.
+        self._acquire_coordination_lock()
+        try:
+            self._acquire_mode_lock()
+        except BaseException:
+            self._release_coordination_lock()
+            raise
+
+    def _acquire_mode_lock(self) -> None:
         # Creating the control directory also prepares its private state root,
         # so the lock never materializes that parent with inherited ACLs.
         ensure_control_dir(self.project_root)
@@ -134,13 +149,120 @@ class ProjectBridgeLock:
         self._file = lock_file
 
     def release(self) -> None:
-        if self._file is None:
-            return
-        lock_file, self._file = self._file, None
+        if self._file is not None:
+            lock_file, self._file = self._file, None
+            try:
+                self._unlock_file(lock_file)
+            finally:
+                lock_file.close()
+        self._release_coordination_lock()
+
+    def _acquire_coordination_lock(self) -> None:
         try:
-            self._unlock_file(lock_file)
-        finally:
-            lock_file.close()
+            ensure_private_directory(self.coordination_path.parent)
+        except PrivatePathError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not prepare the project coordination lock: {exc.message}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+        except OSError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not prepare the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+
+        try:
+            handle = self._open_coordination_file()
+        except OSError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not open the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+
+        try:
+            self._lock_file(handle)
+        except OSError as exc:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            if self._is_lock_contention(exc):
+                raise LaunchError(
+                    "BRIDGE_PROJECT_LOCKED",
+                    f"Another RenForge bridge session is active for {self.project_root}.",
+                    phase="acquiring_project_lock",
+                    suggested_fix=(
+                        "Stop the existing session before launching another for this project."
+                    ),
+                ) from exc
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not lock the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+        self._coordination_file = handle
+
+    def _release_coordination_lock(self) -> None:
+        handle, self._coordination_file = self._coordination_file, None
+        if handle is None:
+            return
+        try:
+            self._unlock_file(handle)
+        except OSError:
+            pass
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+    def _open_coordination_file(self) -> Any:
+        path = self.coordination_path
+        if os.name == "nt":
+            from ..util import files as private_files
+
+            if path.is_symlink() or (path.exists() and private_files._win_is_reparse(path)):
+                raise OSError(
+                    errno.ELOOP, "coordination lock must not be a link", str(path)
+                )
+            created_new = not path.exists()
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+            handle = os.fdopen(fd, "r+b", closefd=True)
+            try:
+                if created_new:
+                    private_files._win_set_protected_dacl(path)
+                private_files._win_validate_protected_dacl(path)
+            except BaseException as exc:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                raise OSError(
+                    errno.EPERM,
+                    "coordination lock DACL is unsafe: %s" % exc,
+                    str(path),
+                ) from exc
+            return handle
+        else:
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            if hasattr(os, "O_CLOEXEC"):
+                flags |= os.O_CLOEXEC
+            fd = os.open(path, flags, 0o600)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                os.close(fd)
+                raise OSError(errno.EPERM, "coordination lock is unsafe", str(path))
+        try:
+            return os.fdopen(fd, "r+b", closefd=True)
+        except BaseException:
+            os.close(fd)
+            raise
 
     def _open_lock_file(self) -> Any:
         if os.name == "nt":

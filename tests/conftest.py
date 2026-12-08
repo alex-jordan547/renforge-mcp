@@ -16,3 +16,6 @@ def _isolate_runtime_state(
     # platform defaults explicitly clear RENFORGE_RUNTIME_DIR themselves.
     monkeypatch.delenv("RENFORGE_ISOLATION", raising=False)
     monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "renforge-runtime"))
+    monkeypatch.setenv(
+        "RENFORGE_COORDINATION_DIR", str(tmp_path / "renforge-coordination")
+    )
