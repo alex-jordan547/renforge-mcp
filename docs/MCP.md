@@ -783,6 +783,13 @@ transaction tree they do share. `RENFORGE_COORDINATION_DIR` moves that lock for
 tests and sandboxes; every session that must exclude the others has to share
 its value.
 
+On Linux the platform default root is `$XDG_RUNTIME_DIR/renforge`, or a
+per-user temp directory when that variable is unset. `XDG_RUNTIME_DIR` is
+removed when the user logs out, so activity history, capture files and
+Autopilot progress written there do not outlive the session; point
+`RENFORGE_RUNTIME_DIR` at a persistent directory when they must. That default is
+shared with the dashboard registry, which predates this option.
+
 The screenshot `path` is absolute. `relative_path` stays project-relative when
 the override is unset (for example `.renforge/captures/shot.png`), so receipts
 from earlier releases are byte-identical, and is the absolute runtime path when
