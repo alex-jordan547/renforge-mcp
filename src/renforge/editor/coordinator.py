@@ -296,10 +296,10 @@ class EditorCoordinator:
         self._lock = threading.RLock()
         self._request_lock = threading.Lock()
 
+        # Created on the first staged transaction, not here: transaction data must
+        # stay on the source volume, but a plain launch must not write under the
+        # project when RENFORGE_RUNTIME_DIR moves runtime state out of it.
         self._transaction_root = self._project.root / RENFORGE_DIRNAME / TRANSACTION_DIRNAME
-        self._transaction_root.mkdir(parents=True, exist_ok=True)
-        fsync_directory(self._transaction_root.parent)
-        fsync_directory(self._transaction_root)
 
         self._recover_transactions()
 
@@ -2286,7 +2286,16 @@ class EditorCoordinator:
 
         return "".join(lines).encode("utf-8"), swap_locations
 
+    def _ensure_transaction_root(self) -> None:
+        root = self._transaction_root
+        if root.exists():
+            return
+        root.mkdir(parents=True, exist_ok=True)
+        fsync_directory(root.parent)
+        fsync_directory(root)
+
     def _validate_shadow(self, transaction: _TransactionRecord) -> ShadowLintResult:
+        self._ensure_transaction_root()
         tx_dir = self._transaction_root / transaction.transaction_id
         return validate_shadow_project(
             self._project,
@@ -2488,6 +2497,7 @@ class EditorCoordinator:
             self._persist_transaction(transaction)
 
     def _persist_transaction(self, transaction: _TransactionRecord) -> None:
+        self._ensure_transaction_root()
         tx_dir = self._transaction_root / transaction.transaction_id
         original_dir = tx_dir / "original"
         staged_dir = tx_dir / "staged"

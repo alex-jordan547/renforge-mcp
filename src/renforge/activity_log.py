@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .util import ensure_nofollow_directory
+from .runtime_paths import ensure_project_state_dir, runtime_override_active
 from .util.files import append_nofollow, ensure_private_directory, write_json_atomic
 
 
@@ -203,12 +203,14 @@ def _write_files_sidecar(
     files_touched: list[str],
     files_deleted: list[str],
 ) -> str | None:
-    """Spill the full path lists under ``.renforge/activity-files/`` (0600).
+    """Spill the full path lists under the runtime ``activity-files/`` (0600).
 
     The sidecar is shaped ``{"files_touched": [...], "files_deleted": [...]}``.
-    Returns the project-relative POSIX path, or ``None`` when the sidecar
-    cannot be written safely (for example an unsafe directory, wrong DACL or
-    unsupported volume). The compact journal entry is still written either way.
+    Returns the journal pointer to it: the historical project-relative form
+    while ``RENFORGE_RUNTIME_DIR`` is unset, and the absolute runtime path when
+    state lives outside the project. ``None`` when the sidecar cannot be written
+    safely (for example an unsafe directory, wrong DACL or unsupported volume).
+    The compact journal entry is still written either way.
     """
     payload: dict[str, Any] = {
         "files_touched": files_touched,
@@ -223,6 +225,8 @@ def _write_files_sidecar(
     except Exception:
         return None
     _prune_files_sidecars(directory)
+    if runtime_override_active():
+        return path.as_posix()
     try:
         return path.relative_to(project_root).as_posix()
     except ValueError:
@@ -257,7 +261,7 @@ def log_tool_call(
     root = _coerce_project_root(project_root)
     if not root.exists() or not root.is_dir():
         return
-    activity_dir = ensure_nofollow_directory(root / ".renforge")
+    activity_dir = ensure_project_state_dir(root)
 
     entry: dict[str, Any] = {
         "ts": int(time.time() * 1000),

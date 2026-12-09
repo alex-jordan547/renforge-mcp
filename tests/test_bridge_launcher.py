@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from renforge.runtime_paths import bridge_control_dir
 from renforge.bridge.launcher import (
     BridgeSession,
     ProjectBridgeLock,
@@ -91,12 +92,20 @@ def _valid_token(label: str = "token") -> str:
     return digest
 
 
+def _receipt(root: Path, path: Path) -> str:
+    """Match the documented receipt base rule: project-relative, else absolute."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def _bridge_info_path(project_root: Path) -> Path:
-    return project_root / ".renforge" / "control" / "bridge.json"
+    return bridge_control_dir(project_root) / "bridge.json"
 
 
 def _artifacts_path(project_root: Path) -> Path:
-    return project_root / ".renforge" / "control" / "artifacts.json"
+    return bridge_control_dir(project_root) / "artifacts.json"
 
 
 def _owned_bridge_rpy(project_root: Path) -> Path:
@@ -188,7 +197,8 @@ def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp
     assert len(env["RENFORGE_BRIDGE_TOKEN"]) == 64
     assert all(ch in "0123456789abcdef" for ch in env["RENFORGE_BRIDGE_TOKEN"])
     assert env["RENFORGE_BRIDGE_PROJECT_ROOT"] == str(project_root.resolve())
-    starting = project_root / ".renforge" / "control" / "bridge.json"
+    assert env["RENFORGE_BRIDGE_CONTROL_DIR"] == str(bridge_control_dir(project_root))
+    starting = bridge_control_dir(project_root) / "bridge.json"
     # reserved before spawn; fake popen overwrote it to ready for the ping path
     assert starting.exists()
     session.close(timeout=0.1)
@@ -487,8 +497,8 @@ def test_remove_bridge_artifacts_deletes_injected_and_runtime_files(tmp_path: Pa
     assert not owned_info.exists()
     assert not artifacts_path(tmp_path).exists()
     assert f"game/{owned_source.name}" in removed
-    assert ".renforge/control/bridge.json" in removed
-    assert ".renforge/control/artifacts.json" in removed
+    assert _receipt(tmp_path, bridge_control_dir(tmp_path) / "bridge.json") in removed
+    assert _receipt(tmp_path, bridge_control_dir(tmp_path) / "artifacts.json") in removed
     # Unowned / legacy paths preserved.
     assert legacy_inject.exists()
     assert (game / "renforge_bridge.rpyc").exists()
@@ -497,6 +507,86 @@ def test_remove_bridge_artifacts_deletes_injected_and_runtime_files(tmp_path: Pa
 
     # Idempotent: a second call on an already-clean tree does not raise.
     assert remove_bridge_artifacts(tmp_path) is False
+
+
+def test_cleanup_reaches_a_legacy_manifest_after_the_override_turns_on(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize, artifacts_path
+    from renforge.runtime_paths import legacy_project_state_path
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+
+    # The session starts while the override is unset, so its manifest and its
+    # injected sources are the historical project-local ones.
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        RenpyProject(tmp_path),
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    legacy_manifest = legacy_project_state_path(tmp_path, "control", "artifacts.json")
+    _write_bridge_info(
+        tmp_path,
+        token=_valid_token("legacy-cleanup"),
+        session_id=materialized.session_id,
+    )
+    legacy_info = legacy_project_state_path(tmp_path, "control", "bridge.json")
+    assert owned_source.exists()
+    assert legacy_manifest.exists()
+    assert legacy_info.exists()
+    assert artifacts_path(tmp_path) == legacy_manifest
+
+    # Turning the override on must not strand that injected source in game/.
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+    removed: list[str] = []
+    assert (
+        remove_bridge_artifacts(
+            tmp_path,
+            expected_session_id=materialized.session_id,
+            removed=removed,
+        )
+        is True
+    )
+
+    assert not owned_source.exists()
+    assert not legacy_manifest.exists()
+    # The metadata that sat beside the manifest is cleaned with it, so no
+    # ownership record is left without a manifest referencing it.
+    assert not legacy_info.exists()
+    assert f"game/{owned_source.name}" in removed
+    assert remove_bridge_artifacts(tmp_path) is False
+
+
+def test_cleanup_rejects_a_tampered_legacy_manifest_without_deleting(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize
+
+    game = tmp_path / "game"
+    game.mkdir()
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        RenpyProject(tmp_path),
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    owned_source.write_text("user edit that breaks ownership\n", encoding="utf-8")
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+
+    with pytest.raises(RuntimeError, match="owned path"):
+        remove_bridge_artifacts(tmp_path, expected_session_id=materialized.session_id)
+
+    assert owned_source.exists()
 
 
 def test_bridge_session_close_kills_running_game(tmp_path: Path) -> None:
@@ -659,7 +749,7 @@ def test_failed_launch_removes_every_generated_bridge_artifact(monkeypatch, tmp_
 
     assert not list((root / "game").glob("zzrenforge_bridge_*.rpy"))
     assert not list((root / "game").glob("zzrenforge_bridge_*.rpyc"))
-    assert not (root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(root) / "bridge.json").exists()
     assert not _artifacts_path(root).exists()
     # Unowned traceback is preserved (schema-3 cleanup never deletes it).
     assert (root / "traceback.txt").read_text(encoding="utf-8") == "preexisting"
@@ -721,7 +811,7 @@ def test_launch_cancellation_stops_process_and_cleans_artifacts(monkeypatch, tmp
     assert getattr(excinfo.value, "code", None) == "LAUNCH_CANCELLED"
     assert process.terminated is True
     assert not list((project_root / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
 
 def test_second_launch_same_project_fails_without_touching_first_session(
@@ -741,7 +831,7 @@ def test_second_launch_same_project_fails_without_touching_first_session(
 
     first = launch_with_bridge(sdk, project, token=_valid_token("first-token"))
     injected_before = _owned_bridge_rpy(project_root).read_bytes()
-    manifest_before = (project_root / ".renforge" / "control" / "bridge.json").read_bytes()
+    manifest_before = (bridge_control_dir(project_root) / "bridge.json").read_bytes()
 
     with pytest.raises(LaunchError) as excinfo:
         launch_with_bridge(sdk, project, token=_valid_token("second-token"))
@@ -750,10 +840,10 @@ def test_second_launch_same_project_fails_without_touching_first_session(
     assert getattr(excinfo.value, "phase", None) == "acquiring_project_lock"
     assert popen_calls["count"] == 1
     assert _owned_bridge_rpy(project_root).read_bytes() == injected_before
-    assert (project_root / ".renforge" / "control" / "bridge.json").read_bytes() == manifest_before
+    assert (bridge_control_dir(project_root) / "bridge.json").read_bytes() == manifest_before
 
     first.close(timeout=0.1)
-    assert (project_root / ".renforge" / "control" / "bridge.lock").exists()
+    assert (bridge_control_dir(project_root) / "bridge.lock").exists()
     assert not (project_root / ".renforge" / "bridge.lock").exists()
 
 
@@ -774,9 +864,9 @@ def test_sessions_for_different_projects_are_isolated(monkeypatch, tmp_path: Pat
     session_a.close(timeout=0.1)
 
     assert not list((root_a / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (root_a / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(root_a) / "bridge.json").exists()
     assert _owned_bridge_rpy(root_b).exists()
-    assert json.loads((root_b / ".renforge" / "control" / "bridge.json").read_text())["token"] == _valid_token("token-b")
+    assert json.loads((bridge_control_dir(root_b) / "bridge.json").read_text())["token"] == _valid_token("token-b")
 
     session_b.close(timeout=0.1)
 
@@ -881,7 +971,7 @@ def test_allowlisted_bridge_startup_error_fails_before_timeout(monkeypatch, tmp_
 
     assert excinfo.value.code == "BRIDGE_INFO_CONFLICT"
     assert excinfo.value.phase == "waiting_for_bridge"
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
 
 
@@ -908,7 +998,7 @@ def test_close_keeps_lock_and_artifacts_until_process_exit(
     assert "process_alive" in first_close["failed"]
     assert first.closed is False
     assert _owned_bridge_rpy(project_root).exists()
-    assert (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert (bridge_control_dir(project_root) / "bridge.json").exists()
     with pytest.raises(LaunchError) as excinfo:
         launch_with_bridge(sdk, project, token=_valid_token("blocked-token"))
     assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
@@ -919,7 +1009,7 @@ def test_close_keeps_lock_and_artifacts_until_process_exit(
     assert retry_close.get("failed") is None
     assert first.closed is True
     assert not list((project_root / "game").glob("zzrenforge_bridge_*.rpy"))
-    assert not (project_root / ".renforge" / "control" / "bridge.json").exists()
+    assert not (bridge_control_dir(project_root) / "bridge.json").exists()
 
     second = launch_with_bridge(sdk, project, token=_valid_token("second-token"))
     assert launches["count"] == 2
@@ -969,6 +1059,116 @@ def test_failed_launch_escalates_to_kill_before_releasing_lock(
     session.close(timeout=0.01)
 
 
+def test_project_local_lock_probe_sees_a_running_legacy_session(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.launcher import project_local_session_active
+    from renforge.runtime_paths import legacy_project_state_path
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    legacy_lock = ProjectBridgeLock(project_root)
+    legacy_lock.acquire()
+    try:
+        monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+        assert legacy_project_state_path(
+            project_root, "control", "bridge.lock"
+        ).exists()
+        assert project_local_session_active(project_root) is True
+    finally:
+        legacy_lock.release()
+
+    assert project_local_session_active(project_root) is False
+
+
+def test_launch_with_override_refuses_while_a_project_local_session_runs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge.artifacts import allocate_and_materialize
+    from renforge.runtime_paths import legacy_project_state_path
+
+    project, sdk, project_root = _make_project(tmp_path)
+    game = project_root / "game"
+    (game / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    materialized = allocate_and_materialize(
+        project,
+        bridge_payload=b"init python:\n    pass\n",
+        include_session_init=False,
+        editor_payload=None,
+        editor_asset_files=None,
+    )
+    owned_source = game / f"zzrenforge_bridge_{materialized.session_id}.rpy"
+    legacy_manifest = legacy_project_state_path(project_root, "control", "artifacts.json")
+
+    legacy_lock = ProjectBridgeLock(project_root)
+    legacy_lock.acquire()
+    try:
+        monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+        with pytest.raises(LaunchError) as excinfo:
+            launch_with_bridge(sdk, project)
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        assert excinfo.value.phase == "acquiring_project_lock"
+    finally:
+        legacy_lock.release()
+
+    # The live session's files are still there: the refusal happens before any
+    # artifact cleanup, so an override switch cannot eat a running session.
+    assert owned_source.exists()
+    assert legacy_manifest.exists()
+
+
+def test_coordination_lock_excludes_sessions_across_runtime_modes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.runtime_paths import project_coordination_lock_path
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime-a"))
+    configured = ProjectBridgeLock(project_root)
+    configured.acquire()
+    try:
+        assert configured.coordination_path == project_coordination_lock_path(project_root)
+        assert not configured.coordination_path.is_relative_to(project_root)
+
+        monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+        legacy = ProjectBridgeLock(project_root)
+        with pytest.raises(LaunchError) as excinfo:
+            legacy.acquire()
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        # The refusal happens before either control directory is touched.
+        assert not (project_root / ".renforge").exists()
+    finally:
+        configured.release()
+
+    after = ProjectBridgeLock(project_root)
+    after.acquire()
+    after.release()
+
+
+def test_launch_without_override_refuses_while_a_configured_session_runs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    project, sdk, project_root = _make_project(tmp_path)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime"))
+
+    configured = ProjectBridgeLock(project_root)
+    configured.acquire()
+    try:
+        monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+        with pytest.raises(LaunchError) as excinfo:
+            launch_with_bridge(sdk, project)
+        assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+        assert not (project_root / ".renforge" / "control" / "bridge.lock").exists()
+    finally:
+        configured.release()
+
+
 def test_lock_file_open_permission_error_is_not_reported_as_contention(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -989,13 +1189,17 @@ def test_lock_file_open_permission_error_is_not_reported_as_contention(
 
 def test_lock_rejects_symlink_without_repair(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
-    control = project_root / ".renforge" / "control"
+    project_root.mkdir()
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o700)
     victim = tmp_path / "victim"
     victim.write_bytes(b"secret-bytes")
     lock_path = control / "bridge.lock"
-    lock_path.symlink_to(victim)
+    try:
+        lock_path.symlink_to(victim)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover
+        pytest.skip(f"symlinks unavailable on this platform: {exc}")
 
     with pytest.raises(LaunchError) as excinfo:
         ProjectBridgeLock(project_root).acquire()
@@ -1012,7 +1216,7 @@ def test_preplanted_unsafe_bridge_info_fails_closed_without_unlink(
 ) -> None:
     monkeypatch.setenv("DISPLAY", ":0")
     project, sdk, project_root = _make_project(tmp_path)
-    control = project_root / ".renforge" / "control"
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     if os.name != "nt":
         os.chmod(control, 0o700)
@@ -1046,7 +1250,8 @@ def test_preplanted_unsafe_bridge_info_fails_closed_without_unlink(
 
 def test_lock_rejects_world_writable_control_dir(tmp_path: Path) -> None:
     project_root = tmp_path / "project"
-    control = project_root / ".renforge" / "control"
+    project_root.mkdir()
+    control = bridge_control_dir(project_root)
     control.mkdir(parents=True)
     os.chmod(control, 0o777)
 
@@ -2327,3 +2532,45 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert excinfo.value.code == "BRIDGE_TOKEN_INVALID"
     assert created and created[0] is not None
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
+
+
+def test_launch_flow_writes_nothing_under_the_project_with_the_override(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Issue #111 acceptance: launch → capture → activity → stop stays external."""
+    from renforge.activity_log import log_tool_call
+    from renforge.captures import write_project_capture
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, project_root = _make_project(tmp_path)
+    (project_root / "game" / "script.rpy").write_text(
+        "label start:\n    return\n", encoding="utf-8"
+    )
+
+    def fake_popen(_command, env=None, **_kwargs):
+        assert env is not None
+        _write_bridge_info(project_root, env)
+        return _FakeProcess()
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr(
+        "renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient()
+    )
+
+    # The editor is on by default for real launches, so it must not write the
+    # project-local transaction root on start-up.
+    session = launch_with_bridge(sdk, project, editor=True)
+    try:
+        write_project_capture(project_root, "shot", b"png")
+        log_tool_call(
+            project_root,
+            "renforge_capture_screenshot",
+            {"project_path": str(project_root)},
+            1.0,
+            {"ok": True, "files_touched": []},
+        )
+    finally:
+        session.close(timeout=0.01)
+
+    assert session.editor is True
+    assert not (project_root / ".renforge").exists()

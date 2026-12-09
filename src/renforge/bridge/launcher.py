@@ -1,7 +1,7 @@
 """Launch a Ren'Py project with the RenForge bridge injected.
 
 Injects ``bridge.rpy`` into ``<project>/game/``, starts the game, waits for the
-bridge to publish ready metadata under ``<project>/.renforge/control/bridge.json``,
+bridge to publish ready metadata under ``<control-dir>/bridge.json``,
 and returns a connected :class:`~renforge.bridge.client.BridgeClient`. Closing the
 session force-kills the game and removes owned control metadata and injected files.
 """
@@ -14,6 +14,7 @@ import os
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys  # retained for tests that patch renforge.bridge.launcher.sys
 import threading
@@ -29,6 +30,12 @@ from ..launch_env import (
     resolve_display_strategy,
 )
 from ..project import RenpyProject
+from ..runtime_paths import (
+    bridge_control_dir,
+    legacy_project_state_path,
+    project_coordination_lock_path,
+    runtime_override_active,
+)
 from ..save_isolation import LaunchIsolation, resolve_launch_isolation
 from ..sdk import RenpySdk
 from .artifacts import (
@@ -37,7 +44,7 @@ from .artifacts import (
     remove_owned_artifacts,
 )
 from .client import BridgeClient, BridgeConfig, BridgeProtocolError
-from .control import read_bridge_info, write_starting_bridge_info
+from .control import ensure_control_dir, read_bridge_info, write_starting_bridge_info
 from ..editor import BridgeRuntimeProbe, EditorCoordinator, EditorEndpoint
 from ..util.files import PrivatePathError, ensure_private_directory
 
@@ -68,29 +75,37 @@ class _LockPathUnsafe(Exception):
 class ProjectBridgeLock:
     """A non-blocking, process-wide lock for one project's bridge artifacts.
 
-    Owns ``<canonical-root>/.renforge/control/bridge.lock``. ``acquire()``
+    Owns ``<control-dir>/bridge.lock``. ``acquire()``
     validates/creates the private control directory before touching the lock.
     """
 
     def __init__(self, project_root: Path):
         self.project_root = Path(project_root)
-        self.path = self.project_root / ".renforge" / "control" / "bridge.lock"
+        self.path = bridge_control_dir(self.project_root) / "bridge.lock"
+        self.coordination_path = project_coordination_lock_path(self.project_root)
         self._file: Any | None = None
+        self._coordination_file: Any | None = None
         self.is_deferred = False
         self.owned_session_id: str | None = None
 
     def acquire(self) -> None:
         if self._file is not None:
             return
+        # The mode-independent lock comes first: RENFORGE_RUNTIME_DIR moves the
+        # per-mode control directory, so one project could otherwise have two
+        # "exclusive" sessions that never see each other and corrupt one shared
+        # transaction tree.
+        self._acquire_coordination_lock()
         try:
-            ensure_private_directory(self.path.parent)
-        except PrivatePathError as exc:
-            raise LaunchError(
-                "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
-                exc.message,
-                phase="preparing_control_directory",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
-            ) from exc
+            self._acquire_mode_lock()
+        except BaseException:
+            self._release_coordination_lock()
+            raise
+
+    def _acquire_mode_lock(self) -> None:
+        # Creating the control directory also prepares its private state root,
+        # so the lock never materializes that parent with inherited ACLs.
+        ensure_control_dir(self.project_root)
 
         try:
             lock_file = self._open_lock_file()
@@ -99,14 +114,14 @@ class ProjectBridgeLock:
                 "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
                 str(exc),
                 phase="preparing_control_directory",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+                suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
             ) from exc
         except OSError as exc:
             raise LaunchError(
                 "BRIDGE_PROJECT_LOCK_FAILED",
                 f"Could not open the project bridge lock: {exc}",
                 phase="acquiring_project_lock",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
 
         try:
@@ -129,18 +144,125 @@ class ProjectBridgeLock:
                 "BRIDGE_PROJECT_LOCK_FAILED",
                 f"Could not lock the project bridge: {exc}",
                 phase="acquiring_project_lock",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
         self._file = lock_file
 
     def release(self) -> None:
-        if self._file is None:
-            return
-        lock_file, self._file = self._file, None
+        if self._file is not None:
+            lock_file, self._file = self._file, None
+            try:
+                self._unlock_file(lock_file)
+            finally:
+                lock_file.close()
+        self._release_coordination_lock()
+
+    def _acquire_coordination_lock(self) -> None:
         try:
-            self._unlock_file(lock_file)
-        finally:
-            lock_file.close()
+            ensure_private_directory(self.coordination_path.parent)
+        except PrivatePathError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not prepare the project coordination lock: {exc.message}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+        except OSError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not prepare the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+
+        try:
+            handle = self._open_coordination_file()
+        except OSError as exc:
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not open the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+
+        try:
+            self._lock_file(handle)
+        except OSError as exc:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            if self._is_lock_contention(exc):
+                raise LaunchError(
+                    "BRIDGE_PROJECT_LOCKED",
+                    f"Another RenForge bridge session is active for {self.project_root}.",
+                    phase="acquiring_project_lock",
+                    suggested_fix=(
+                        "Stop the existing session before launching another for this project."
+                    ),
+                ) from exc
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCK_FAILED",
+                f"Could not lock the project coordination lock: {exc}",
+                phase="acquiring_project_lock",
+                suggested_fix=("Check that the RenForge runtime directory is writable."),
+            ) from exc
+        self._coordination_file = handle
+
+    def _release_coordination_lock(self) -> None:
+        handle, self._coordination_file = self._coordination_file, None
+        if handle is None:
+            return
+        try:
+            self._unlock_file(handle)
+        except OSError:
+            pass
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+    def _open_coordination_file(self) -> Any:
+        path = self.coordination_path
+        if os.name == "nt":
+            from ..util import files as private_files
+
+            if path.is_symlink() or (path.exists() and private_files._win_is_reparse(path)):
+                raise OSError(
+                    errno.ELOOP, "coordination lock must not be a link", str(path)
+                )
+            created_new = not path.exists()
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+            handle = os.fdopen(fd, "r+b", closefd=True)
+            try:
+                if created_new:
+                    private_files._win_set_protected_dacl(path)
+                private_files._win_validate_protected_dacl(path)
+            except BaseException as exc:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                raise OSError(
+                    errno.EPERM,
+                    "coordination lock DACL is unsafe: %s" % exc,
+                    str(path),
+                ) from exc
+            return handle
+        else:
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            if hasattr(os, "O_CLOEXEC"):
+                flags |= os.O_CLOEXEC
+            fd = os.open(path, flags, 0o600)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                os.close(fd)
+                raise OSError(errno.EPERM, "coordination lock is unsafe", str(path))
+        try:
+            return os.fdopen(fd, "r+b", closefd=True)
+        except BaseException:
+            os.close(fd)
+            raise
 
     def _open_lock_file(self) -> Any:
         if os.name == "nt":
@@ -355,6 +477,52 @@ class ProjectBridgeLock:
 
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+
+
+def project_local_session_active(project_root: Path) -> bool:
+    """Return whether a session still owns the project-local bridge lock.
+
+    A session that started while ``RENFORGE_RUNTIME_DIR`` was unset locks
+    ``<project>/.renforge/control/bridge.lock``, which the runtime control
+    directory cannot see. Cleanup must not delete that session's injected files,
+    so the launch path probes the legacy lock before touching artifacts.
+
+    The probe opens the existing lock file read-write but never creates, truncates
+    or rewrites it; it takes the lock and releases it immediately. On Windows a
+    holder writes its byte before locking, so an empty file counts as free there;
+    POSIX keeps the file empty and the lock alone decides.
+    """
+    if not runtime_override_active():
+        return False
+    lock_path = legacy_project_state_path(project_root, "control", "bridge.lock")
+    try:
+        st = lock_path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        # An unsafe leftover is a control-directory problem, not a live session.
+        return False
+    try:
+        handle = lock_path.open("r+b")
+    except OSError:
+        return False
+    try:
+        if os.name == "nt" and handle.seek(0, os.SEEK_END) == 0:
+            return False
+        try:
+            ProjectBridgeLock._lock_file(handle)
+        except OSError as exc:
+            return ProjectBridgeLock._is_lock_contention(exc)
+        try:
+            ProjectBridgeLock._unlock_file(handle)
+        except OSError:
+            pass
+        return False
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
 
 
 _DEFERRED_LOCKS: set[ProjectBridgeLock] = set()
@@ -1021,27 +1189,28 @@ def _launch_after_project_lock(
                 "BRIDGE_INFO_CONFLICT",
                 "Bridge metadata conflicted with the reserved launch identity.",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Remove the conflicting .renforge/control/bridge.json and retry.",
+                suggested_fix="Remove the conflicting bridge metadata and retry.",
             ) from exc
         except PrivatePathError as exc:
             raise LaunchError(
                 "BRIDGE_CONTROL_DIRECTORY_UNSAFE",
                 "Bridge metadata path is unsafe and was left untouched.",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Remove unsafe paths under .renforge/control and retry.",
+                suggested_fix="Remove unsafe paths in the bridge control directory and retry.",
             ) from exc
         except Exception as exc:
             raise LaunchError(
                 "BRIDGE_MANIFEST_PUBLICATION_FAILED",
                 f"Could not reserve starting bridge metadata: {exc}",
                 phase="reserving_bridge_metadata",
-                suggested_fix="Check write permissions under .renforge/control/.",
+                suggested_fix="Check write permissions in the bridge control directory.",
             ) from exc
         project_lock.owned_session_id = session_id
 
         env["RENFORGE_BRIDGE_TOKEN"] = token
         env["RENFORGE_BRIDGE_SESSION_ID"] = session_id
         env["RENFORGE_BRIDGE_PROJECT_ROOT"] = str(project.root)
+        env["RENFORGE_BRIDGE_CONTROL_DIR"] = str(bridge_control_dir(project.root))
         env["RENFORGE_BRIDGE_PORT"] = str(port)
         if editor_endpoint is not None:
             env.update(
@@ -1256,7 +1425,25 @@ def launch_with_bridge(
     project_lock = ProjectBridgeLock(project.root)
     project_lock.acquire()
     editor_coordinator: EditorCoordinator | None = None
+    legacy_session_running = False
     try:
+        # The runtime lock cannot see a session that started before the override,
+        # so refuse while that session still holds its project-local lock: its
+        # injected sources are live files, not leftovers to clean up.
+        if project_local_session_active(project.root):
+            legacy_session_running = True
+            raise LaunchError(
+                "BRIDGE_PROJECT_LOCKED",
+                (
+                    "A bridge session started without RENFORGE_RUNTIME_DIR is still "
+                    f"active for {project.root}."
+                ),
+                phase="acquiring_project_lock",
+                suggested_fix=(
+                    "Stop that session before launching with the runtime override; "
+                    "its bridge lock lives in <project>/.renforge/control/."
+                ),
+            )
         remove_bridge_artifacts(project.root)
         editor_endpoint: EditorEndpoint | None = None
         if editor:
@@ -1292,6 +1479,11 @@ def launch_with_bridge(
             except Exception:
                 pass
         if project_lock.is_deferred:
+            raise
+        if legacy_session_running:
+            # Refused before any artifact was touched: release and leave the
+            # running session's files exactly as they are.
+            project_lock.release()
             raise
         try:
             if project_lock.owned_session_id is not None:
@@ -1403,5 +1595,6 @@ __all__ = [
     "ProjectBridgeLock",
     "launch_with_bridge",
     "normalize_language",
+    "project_local_session_active",
     "remove_bridge_artifacts",
 ]

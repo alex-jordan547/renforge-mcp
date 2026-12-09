@@ -7,8 +7,11 @@ running Ren'Py game.
 
 import io
 import json
+from pathlib import Path
 
 import pytest
+
+from renforge.runtime_paths import captures_dir
 
 
 def _png_bytes(width, height, fill):
@@ -103,8 +106,67 @@ def test_capture_screenshot_reports_a_project_relative_receipt(tmp_path):
     out = capture(str(tmp_path), name="shot")
 
     assert out["ok"] is True
+    assert out["files_touched"] == [out["relative_path"]]
+    assert Path(out["relative_path"]) == captures_dir(tmp_path) / "shot.png"
+    assert Path(out["relative_path"]).is_absolute()
+    assert Path(out["path"]) == captures_dir(tmp_path) / "shot.png"
+    assert not (tmp_path / ".renforge").exists()
+
+
+def test_capture_screenshot_keeps_the_legacy_receipt_when_the_override_is_unset(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from renforge.tool_registration import inspection
+
+    monkeypatch.delenv("RENFORGE_RUNTIME_DIR", raising=False)
+    png = _png_bytes(2, 2, (10, 20, 30, 255))
+
+    def call_logged(**kwargs):
+        return kwargs["fn"](*kwargs["args"], **kwargs["kwargs"])
+
+    context = SimpleNamespace(
+        live=SimpleNamespace(screenshot_png=lambda *args, **kwargs: png),
+        log_tool_call=call_logged,
+        png_content=lambda data: data,
+    )
+    capture = inspection.build_wrappers(context)["renforge_capture_screenshot"]
+
+    out = capture(str(tmp_path), name="shot")
+
+    assert out["ok"] is True
     assert out["files_touched"] == [".renforge/captures/shot.png"]
     assert out["relative_path"] == ".renforge/captures/shot.png"
+    assert Path(out["path"]) == tmp_path / ".renforge" / "captures" / "shot.png"
+
+
+def test_estimate_translation_reads_absolute_frames_without_a_project(tmp_path):
+    from types import SimpleNamespace
+
+    from renforge.tool_registration import inspection
+
+    before = tmp_path / "before.png"
+    after = tmp_path / "after.png"
+    before.write_bytes(_png_bytes(8, 8, (10, 20, 30, 255)))
+    after.write_bytes(_png_bytes(8, 8, (10, 20, 30, 255)))
+
+    def call_logged(**kwargs):
+        return kwargs["fn"](*kwargs["args"], **kwargs["kwargs"])
+
+    context = SimpleNamespace(
+        live=SimpleNamespace(),
+        log_tool_call=call_logged,
+        png_content=lambda data: data,
+    )
+    estimate = inspection.build_wrappers(context)["renforge_estimate_translation"]
+
+    out = estimate(before_path=str(before), after_path=str(after))
+
+    assert out["ok"] is True
+    assert out.get("available") is not False
+    assert out["dx"] == 0
+    assert out["dy"] == 0
 
 
 def test_scene_tree_truncates_to_max_items(monkeypatch):
@@ -173,7 +235,10 @@ def test_scene_tree_refuses_symlinked_snapshot_directory(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     project.mkdir()
     outside.mkdir()
-    (project / ".renforge").symlink_to(outside, target_is_directory=True)
+    try:
+        (project / ".renforge").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
     live = _patch(monkeypatch, _FakeClient(_reply([_node("hero", 0, 0, 10, 10)])))
 
     out = live.scene_tree(str(project), save_as="before")
@@ -188,7 +253,10 @@ def test_scene_tree_refuses_symlinked_snapshot_file(tmp_path, monkeypatch):
     scenes.mkdir(parents=True)
     outside = tmp_path / "outside.json"
     outside.write_text("do not overwrite", encoding="utf-8")
-    (scenes / "before.json").symlink_to(outside)
+    try:
+        (scenes / "before.json").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"file symlinks unavailable: {exc}")
     live = _patch(monkeypatch, _FakeClient(_reply([_node("hero", 0, 0, 10, 10)])))
 
     out = live.scene_tree(str(tmp_path), save_as="before")

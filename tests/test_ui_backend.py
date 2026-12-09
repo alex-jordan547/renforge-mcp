@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 from renforge.ui import activity as activity_module
 from renforge.ui import graph
 from renforge.ui import poller
+from renforge.runtime_paths import activity_log_path, autopilot_progress_path
 from renforge.tools import live as live_module
 
 try:
@@ -572,6 +574,20 @@ def test_list_choices_returns_empty_when_no_active_menu(monkeypatch, tmp_path) -
     assert result == {"ok": True, "choices": []}
 
 
+def test_read_recent_activity_combines_runtime_and_legacy_history(tmp_path: Path) -> None:
+    project_root = _project_root(tmp_path)
+    runtime_path = activity_log_path(project_root)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"ts": 2, "name": "runtime"}) + "\n", encoding="utf-8")
+    legacy_path = project_root / ".renforge" / "activity.jsonl"
+    legacy_path.parent.mkdir(parents=True)
+    legacy_path.write_text(json.dumps({"ts": 1, "name": "legacy"}) + "\n", encoding="utf-8")
+
+    events = activity_module.read_recent_activity(project_root)
+
+    assert [event["payload"]["name"] for event in events] == ["legacy", "runtime"]
+
+
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 def test_api_activity_recent_endpoint_returns_tail_events_and_skips_invalid_lines(tmp_path: Path) -> None:
     project_root = _project_root(tmp_path)
@@ -637,7 +653,7 @@ class _RecordingHub:
 
 def test_tail_activity_broadcasts_stable_activity_envelope(tmp_path: Path, monkeypatch) -> None:
     project_root = _project_root(tmp_path)
-    path = project_root / ".renforge" / "activity.jsonl"
+    path = activity_log_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     activity = {"ts": 1234567890, "name": "tool-call"}
     path.write_text(json.dumps(activity) + "\n", encoding="utf-8")
@@ -696,6 +712,37 @@ def test_story_map_caches_after_first_build(tmp_path: Path, monkeypatch) -> None
     assert calls["normalize"] == 1
 
 
+def test_read_autopilot_uses_runtime_progress(tmp_path: Path) -> None:
+    from renforge.ui.server import _read_autopilot
+
+    project = _project_root(tmp_path)
+    progress_path = autopilot_progress_path(project)
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.write_text(json.dumps({"labels_covered": ["start"]}), encoding="utf-8")
+
+    result = _read_autopilot(project)
+
+    assert result["ok"] is True
+    assert result["path"] == str(progress_path)
+    assert result["coverage"]["labels_covered"] == ["start"]
+
+
+def test_read_autopilot_falls_back_to_legacy_progress(tmp_path: Path) -> None:
+    from renforge.ui.server import _read_autopilot
+
+    project = _project_root(tmp_path)
+    legacy_path = project / ".renforge" / "autopilot.json"
+    legacy_path.parent.mkdir(parents=True)
+    payload = {"labels_covered": ["legacy-start"]}
+    legacy_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    dashboard_result = _read_autopilot(project)
+
+    assert dashboard_result["ok"] is True
+    assert dashboard_result["coverage"] == payload
+    assert graph._normalize_autopilot(project) == payload
+
+
 def test_story_map_signature_changes_on_script_or_autopilot_change(tmp_path: Path) -> None:
     project = _project_root(tmp_path)
     root_sig = graph._story_map_signature(project)
@@ -704,9 +751,9 @@ def test_story_map_signature_changes_on_script_or_autopilot_change(tmp_path: Pat
     changed_script_sig = graph._story_map_signature(project)
     assert root_sig != changed_script_sig
 
-    autopilot_dir = project / ".renforge"
-    autopilot_dir.mkdir(exist_ok=True)
-    (autopilot_dir / "autopilot.json").write_text("{}", encoding="utf-8")
+    progress_path = autopilot_progress_path(project)
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.write_text("{}", encoding="utf-8")
     with_autopilot_sig = graph._story_map_signature(project)
     assert changed_script_sig != with_autopilot_sig
 
@@ -893,3 +940,67 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
     assert {k: calls[k] for k in ("savedir", "home", "persistent", "preferences")} == dict.fromkeys(
         ("savedir", "home", "persistent", "preferences")
     )
+
+
+def test_read_recent_activity_orders_merged_journals_before_limiting(tmp_path: Path) -> None:
+    project_root = _project_root(tmp_path)
+    runtime_path = activity_log_path(project_root)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"ts": 1000, "name": "runtime"}) + "\n", encoding="utf-8")
+    legacy_path = project_root / ".renforge" / "activity.jsonl"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"ts": 2000, "name": "legacy"}) + "\n", encoding="utf-8")
+
+    merged = activity_module.read_recent_activity(project_root)
+    bounded = activity_module.read_recent_activity(project_root, limit=1)
+
+    assert [event["payload"]["name"] for event in merged] == ["runtime", "legacy"]
+    assert [event["payload"]["name"] for event in bounded] == ["legacy"]
+
+
+def test_tail_activity_watches_the_runtime_and_legacy_journals(tmp_path: Path, monkeypatch) -> None:
+    project_root = _project_root(tmp_path)
+    runtime_path = activity_log_path(project_root)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"ts": 10, "name": "runtime-write"}) + "\n", encoding="utf-8")
+    legacy_path = project_root / ".renforge" / "activity.jsonl"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"ts": 20, "name": "legacy-write"}) + "\n", encoding="utf-8")
+
+    stop_event = asyncio.Event()
+    hub = _RecordingHub()
+
+    async def _stop_sleep(_delay: float) -> None:
+        stop_event.set()
+
+    monkeypatch.setattr(activity_module.asyncio, "sleep", _stop_sleep)
+    asyncio.run(activity_module.tail_activity(project_root, hub, stop_event))
+
+    assert [message["payload"]["name"] for message in hub.messages] == [
+        "runtime-write",
+        "legacy-write",
+    ]
+
+
+def test_read_autopilot_prefers_the_most_recent_progress_file(tmp_path: Path) -> None:
+    from renforge.ui.server import _read_autopilot
+
+    project = _project_root(tmp_path)
+    runtime_path = autopilot_progress_path(project)
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    runtime_path.write_text(json.dumps({"labels_covered": ["runtime"]}), encoding="utf-8")
+    legacy_path = project / ".renforge" / "autopilot.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"labels_covered": ["legacy"]}), encoding="utf-8")
+
+    # An older RenForge process keeps updating the legacy file after the
+    # runtime file was written.
+    os.utime(runtime_path, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(legacy_path, ns=(2_000_000_000, 2_000_000_000))
+
+    result = _read_autopilot(project)
+
+    assert result["ok"] is True
+    assert result["path"] == str(legacy_path)
+    assert result["coverage"]["labels_covered"] == ["legacy"]
+    assert graph._normalize_autopilot(project) == {"labels_covered": ["legacy"]}

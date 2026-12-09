@@ -10,6 +10,7 @@ from typing import Final, Mapping
 
 from renforge.bridge.client import BridgeProtocolError
 from renforge.launch_env import LaunchError
+from renforge.runtime_paths import bridge_control_dir, ensure_project_state_dir
 from renforge.util.files import (
     PrivatePathError,
     atomic_write_private_json,
@@ -17,7 +18,6 @@ from renforge.util.files import (
     read_regular_file_nofollow,
 )
 
-_CONTROL_DIR_PARTS: Final[tuple[str, str]] = (".renforge", "control")
 _BRIDGE_INFO_NAME: Final[str] = "bridge.json"
 _BRIDGE_INFO_MAX_BYTES: Final[int] = 16 * 1024
 _BRIDGE_HOST: Final[str] = "127.0.0.1"
@@ -58,10 +58,11 @@ class BridgeInfo:
 
 
 def ensure_control_dir(project_root: Path) -> Path:
-    """Create or validate ``<canonical-root>/.renforge/control`` as a private directory."""
+    """Create or validate the project's private control directory."""
     root = _canonical_project_root(project_root)
     control = _control_dir(root)
     try:
+        ensure_project_state_dir(root)
         return ensure_private_directory(control)
     except PrivatePathError as exc:
         raise _control_directory_error(exc) from exc
@@ -119,9 +120,30 @@ def read_bridge_info(
     """Read and validate private bridge metadata for *project_root*."""
     root = _canonical_project_root(project_root)
     validate_control_dir(root)
-    path = _bridge_info_path(root)
+    return read_bridge_info_at(
+        bridge_info_path(root),
+        root,
+        require_ready=require_ready,
+        expected_session_id=expected_session_id,
+    )
+
+
+def read_bridge_info_at(
+    path: Path,
+    project_root: Path,
+    *,
+    require_ready: bool = True,
+    expected_session_id: str | None = None,
+) -> BridgeInfo:
+    """Read and validate bridge metadata from an explicit path.
+
+    Cleanup uses this for a session that published its metadata under the
+    historical project-local control directory instead of the runtime one; the
+    metadata itself is validated exactly as for the runtime location.
+    """
+    root = _canonical_project_root(project_root)
     try:
-        raw = read_regular_file_nofollow(path, max_bytes=_BRIDGE_INFO_MAX_BYTES)
+        raw = read_regular_file_nofollow(Path(path), max_bytes=_BRIDGE_INFO_MAX_BYTES)
     except PrivatePathError as exc:
         raise BridgeProtocolError(_VALIDATION_MESSAGE) from exc
 
@@ -165,10 +187,12 @@ def _canonical_project_root(project_root: Path) -> Path:
 
 
 def _control_dir(project_root: Path) -> Path:
-    return project_root.joinpath(*_CONTROL_DIR_PARTS)
+    """Return the private control directory that follows the runtime root."""
+    return bridge_control_dir(project_root)
 
 
-def _bridge_info_path(project_root: Path) -> Path:
+def bridge_info_path(project_root: Path) -> Path:
+    """Return the private bridge metadata path for *project*."""
     return _control_dir(project_root) / _BRIDGE_INFO_NAME
 
 
@@ -181,7 +205,7 @@ def _is_token(value: object) -> bool:
 
 
 def _write_bridge_info(project_root: Path, info: BridgeInfo) -> None:
-    path = _bridge_info_path(project_root)
+    path = bridge_info_path(project_root)
     payload = asdict(info)
     try:
         atomic_write_private_json(path, payload, max_bytes=_BRIDGE_INFO_MAX_BYTES)
@@ -247,8 +271,10 @@ def _parse_bridge_info(payload: object, *, expected_project_root: Path) -> Bridg
 
 __all__ = [
     "BridgeInfo",
+    "bridge_info_path",
     "ensure_control_dir",
     "read_bridge_info",
+    "read_bridge_info_at",
     "validate_control_dir",
     "write_starting_bridge_info",
 ]

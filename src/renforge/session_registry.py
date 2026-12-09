@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+from renforge.runtime_paths import _windows_user_digest, runtime_root
 from renforge.util.files import (
     PrivatePathError,
     atomic_write_private_json,
@@ -27,33 +25,8 @@ _RECORD_KEYS = frozenset(
 )
 
 
-def _windows_user_digest(identity: str) -> str:
-    """Return a process-stable, non-reversible directory discriminator."""
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
-
-
 def _registry_dir() -> Path:
-    configured = os.environ.get("RENFORGE_RUNTIME_DIR")
-    if configured:
-        return Path(configured).expanduser() / "dashboards"
-
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "RenForge" / "runtime" / "dashboards"
-
-    if os.name == "nt":
-        local = os.environ.get("LOCALAPPDATA")
-        if local:
-            return Path(local) / "RenForge" / "runtime" / "dashboards"
-        # Identity-hashed TEMP fallback when LOCALAPPDATA is unavailable.
-        identity = os.environ.get("USERNAME") or "user"
-        digest = _windows_user_digest(identity)
-        return Path(tempfile.gettempdir()) / f"renforge-{digest}" / "dashboards"
-
-    xdg = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg:
-        return Path(xdg) / "renforge" / "dashboards"
-    uid = os.getuid() if hasattr(os, "getuid") else "user"
-    return Path(tempfile.gettempdir()) / f"renforge-{uid}" / "dashboards"
+    return runtime_root() / "dashboards"
 
 
 def _record_path(pid: int | None = None) -> Path:

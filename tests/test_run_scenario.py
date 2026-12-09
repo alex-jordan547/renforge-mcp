@@ -1,6 +1,16 @@
 from __future__ import annotations
 
+import pytest
+
+from renforge.runtime_paths import captures_dir, project_runtime_dir
 from renforge.tools import live
+
+
+def _private_capture_dir(project):
+    from renforge.util.files import ensure_private_directory
+
+    ensure_private_directory(project_runtime_dir(project))
+    return ensure_private_directory(captures_dir(project))
 
 
 def test_run_scenario_set_wait_assert_happy_path(monkeypatch, tmp_path):
@@ -72,7 +82,9 @@ def test_run_scenario_failure_collects_diagnostics(monkeypatch, tmp_path):
     assert result["ok"] is False
     assert result["failed_step"] == 0
     assert "diagnostics" in result["steps"][0] or "screenshot" in result
-    assert result["files_touched"] == [".renforge/captures/scenario-failure-step-0.png"]
+    assert result["files_touched"] == [
+        (captures_dir(tmp_path) / "scenario-failure-step-0.png").as_posix()
+    ]
 
 
 def test_run_scenario_capture_rejects_parent_traversal(monkeypatch, tmp_path):
@@ -90,10 +102,15 @@ def test_run_scenario_capture_rejects_parent_traversal(monkeypatch, tmp_path):
 
 
 def test_run_scenario_capture_rejects_symlinked_capture_directory(monkeypatch, tmp_path):
+    from renforge.util.files import ensure_private_directory
+
     outside = tmp_path.parent / f"{tmp_path.name}-outside"
     outside.mkdir()
-    (tmp_path / ".renforge").mkdir()
-    (tmp_path / ".renforge" / "captures").symlink_to(outside, target_is_directory=True)
+    ensure_private_directory(project_runtime_dir(tmp_path))
+    try:
+        captures_dir(tmp_path).symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
     monkeypatch.setattr(live, "screenshot_png", lambda path: b"png")
 
     result = live.run_scenario(
@@ -110,8 +127,7 @@ def test_run_scenario_capture_rejects_symlinked_capture_directory(monkeypatch, t
 def test_run_scenario_capture_overwrites_only_named_file_in_capture_directory(
     monkeypatch, tmp_path
 ):
-    capture_dir = tmp_path / ".renforge" / "captures"
-    capture_dir.mkdir(parents=True)
+    capture_dir = _private_capture_dir(tmp_path)
     target = capture_dir / "frame.png"
     target.write_bytes(b"old")
     sibling = capture_dir / "other.png"
@@ -126,17 +142,19 @@ def test_run_scenario_capture_overwrites_only_named_file_in_capture_directory(
 
     assert result["ok"] is True
     assert result["steps"][0]["path"] == str(target)
-    assert result["files_touched"] == [".renforge/captures/frame.png"]
+    assert result["files_touched"] == [target.as_posix()]
     assert target.read_bytes() == b"new"
     assert sibling.read_bytes() == b"keep"
 
 
 def test_run_scenario_capture_rejects_symlinked_destination(monkeypatch, tmp_path):
-    capture_dir = tmp_path / ".renforge" / "captures"
-    capture_dir.mkdir(parents=True)
+    capture_dir = _private_capture_dir(tmp_path)
     outside = tmp_path / "outside.png"
     outside.write_bytes(b"keep")
-    (capture_dir / "frame.png").symlink_to(outside)
+    try:
+        (capture_dir / "frame.png").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"file symlinks unavailable: {exc}")
     monkeypatch.setattr(live, "screenshot_png", lambda path: b"new")
 
     result = live.run_scenario(
