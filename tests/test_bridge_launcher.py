@@ -2532,3 +2532,45 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert excinfo.value.code == "BRIDGE_TOKEN_INVALID"
     assert created and created[0] is not None
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
+
+
+def test_launch_flow_writes_nothing_under_the_project_with_the_override(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Issue #111 acceptance: launch → capture → activity → stop stays external."""
+    from renforge.activity_log import log_tool_call
+    from renforge.captures import write_project_capture
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, project_root = _make_project(tmp_path)
+    (project_root / "game" / "script.rpy").write_text(
+        "label start:\n    return\n", encoding="utf-8"
+    )
+
+    def fake_popen(_command, env=None, **_kwargs):
+        assert env is not None
+        _write_bridge_info(project_root, env)
+        return _FakeProcess()
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr(
+        "renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient()
+    )
+
+    # The editor is on by default for real launches, so it must not write the
+    # project-local transaction root on start-up.
+    session = launch_with_bridge(sdk, project, editor=True)
+    try:
+        write_project_capture(project_root, "shot", b"png")
+        log_tool_call(
+            project_root,
+            "renforge_capture_screenshot",
+            {"project_path": str(project_root)},
+            1.0,
+            {"ok": True, "files_touched": []},
+        )
+    finally:
+        session.close(timeout=0.01)
+
+    assert session.editor is True
+    assert not (project_root / ".renforge").exists()
