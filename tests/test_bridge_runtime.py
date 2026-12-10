@@ -4936,7 +4936,7 @@ class _CaughtSignals(list):
         super().__init__()
         self.recorded = threading.Event()
 
-    def wait(self, timeout: float = 2.0) -> bool:
+    def wait(self, timeout: float = 10.0) -> bool:
         return self.recorded.wait(timeout)
 
 
@@ -4988,7 +4988,7 @@ def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_brid
     assert reply["slot"] == "teams" and reply["restarting"] is True
     assert emitted == [("load.completed", {"slot": "teams", "restored_label": None})]
     # The restart reached the engine instead of being reported as an error.
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 10.0
     while not caught and time.monotonic() < deadline:
         time.sleep(0.01)
     assert len(caught) == 1

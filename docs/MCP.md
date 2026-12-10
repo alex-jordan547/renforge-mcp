@@ -356,7 +356,10 @@ later diff or translation estimate. The save call creates a named checkpoint
 before selecting Branch B; use
 `renforge_saves(project_path=project, action="load", slot="branch-a")` to return
 to it. A successful load reply includes `restored_label` so the agent can
-attribute the restored state before polling again. `renforge_wait_until`
+attribute the restored state before polling again. On Ren'Py 8.0 and 8.1 a
+load restarts the engine into the save, so the reply carries
+`restarting: true` and a null `restored_label`; read the label once the game
+answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
 120 seconds.
 

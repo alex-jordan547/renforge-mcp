@@ -52,7 +52,7 @@ def test_injected_scripts_read_no_name_a_game_can_shadow():
             # Reads of a local named like a builtin would be rewritten to the builtin.
             assert not _local_names(code) & GUARDED_BUILTINS
             if private_imports:
-                for name in ("json", "os", "sys", "types", "time"):
+                for name in ("json", "os", "sys", "types", "time", "_hmac"):
                     assert name not in reads
 
 
@@ -91,6 +91,26 @@ def test_only_reads_are_rewritten():
     exec(compile(textwrap.dedent(guarded.split("\n", 1)[1]), "block", "exec"), store)
     assert store["size"](types.SimpleNamespace(id=[1, 2]), key=3) == (2, '{"id": 3}', False)
     assert store["json"] == "game data" and store["len"]() == "game"
+
+
+def test_an_aliased_import_is_private_too():
+    block = (
+        "init python:\n"
+        "    # header\n"
+        "    import hmac as _hmac\n"
+        "    def same(a, b):\n"
+        "        return _hmac.compare_digest(a, b)\n"
+    )
+    guarded = guard_block(block)
+    assert "import hmac as _rfb__hmac" in guarded
+    assert "_rfb__hmac.compare_digest(a, b)" in guarded
+
+    store = {"_hmac": "game data"}
+    exec(compile(textwrap.dedent(guarded.split("\n", 1)[1]), "block", "exec"), store)
+    assert store["same"](b"x", b"x") is True
+    assert store["_hmac"] == "game data"
+    # With imports left to the store (the Live Editor), the alias is untouched.
+    assert "import hmac as _hmac" in guard_block(block, imports=False)
 
 
 def test_guarded_builtins_survive_a_store_wipe():

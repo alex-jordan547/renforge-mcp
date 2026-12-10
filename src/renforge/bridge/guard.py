@@ -35,6 +35,7 @@ GUARDED_BUILTINS = frozenset(
     if not name.startswith("_") and name not in _CONSTANTS and name not in _RENPY_STORE_NAMES
 )
 _TOP_IMPORT = re.compile(r"^    import (\w+)\s*(?:#.*)?$")
+_TOP_IMPORT_AS = re.compile(r"^    import [\w.]+ as (\w+)\s*(?:#.*)?$")
 _HEADER = re.compile(r"^init(?: -?\d+)? python:\s*$")
 _SIMPLE_STATEMENT = re.compile(r"^    (?:import |from |[A-Za-z_][\w.]* = )")
 
@@ -85,6 +86,13 @@ def guard_block(source: str, *, imports: bool = True) -> str:
         raise ValueError("expected a block that starts with 'init python:'")
     _refuse_unguardable("".join(lines[1:]))
     modules = {m.group(1) for line in lines[1:] if (m := _TOP_IMPORT.match(line))} if imports else set()
+    # `import hmac as _hmac`: the alias is the store name, so it is the one renamed.
+    alias_rows = {
+        row: m.group(1)
+        for row, line in enumerate(lines[1:], start=2)
+        if imports and (m := _TOP_IMPORT_AS.match(line))
+    }
+    modules |= set(alias_rows.values())
     guarded = GUARDED_BUILTINS | modules
 
     tokens = [t for t in tokenize.generate_tokens(io.StringIO(source).readline)
@@ -101,6 +109,9 @@ def guard_block(source: str, *, imports: bool = True) -> str:
         if before == "import" and token.string in modules and after != "as":
             # `import json` binds the private name instead.
             edits.append((row, col, token.end[1], f"{token.string} as {PREFIX}{token.string}"))
+            continue
+        if before == "as" and alias_rows.get(row) == token.string:
+            edits.append((row, col, token.end[1], PREFIX + token.string))
             continue
         if before in (".", "def", "class", "from", "import", "as") or after == "=":
             continue
