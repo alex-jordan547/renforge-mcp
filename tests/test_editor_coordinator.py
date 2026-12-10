@@ -2289,7 +2289,46 @@ def test_shadow_cleanup_failure_carries_the_finished_lint_verdict(
         "truncated": False,
         "stdout": "report",
         "stderr": "lint-failed",
+        "complete": True,
+        "degraded": False,
+        "placeholders": 0,
+        "skipped_links": [],
     }
+
+
+def test_shadow_scan_charges_the_time_spent_resolving_the_link(monkeypatch, tmp_path: Path) -> None:
+    """A link that is slow to resolve uses up the shared budget like a slow listing."""
+    import renforge.editor.shadow as shadow
+
+    target = tmp_path / "external"
+    target.mkdir()
+    (target / "bg.png").write_bytes(b"png")
+    now = [0.0]
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _SlowLink:
+        def resolve(self, strict: bool = False) -> Path:
+            now[0] += 10.0
+            return target
+
+    budget = shadow._LinkedScanBudget(entries=100, seconds=5.0)
+
+    scan = shadow._scan_linked_directory(_SlowLink(), budget)  # type: ignore[arg-type]
+
+    assert scan is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert budget.seconds < 0
+
+
+def test_shadow_root_the_os_cannot_name_is_a_copy_failure(tmp_path: Path) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    plan = shadow.plan_shadow_project(project)
+
+    with pytest.raises(EditorError) as excinfo:
+        shadow._build_shadow_from_plan(plan, shadow_root=tmp_path / "bad\x00name")
+
+    assert excinfo.value.code == "SHADOW_COPY_FAILED"
 
 
 def test_shadow_lint_failure_is_not_success(tmp_path: Path) -> None:
