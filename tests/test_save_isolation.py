@@ -1849,6 +1849,12 @@ def test_a_path_that_reaches_a_session_root_through_a_link_is_not_in_it(
     (root / "inner").symlink_to(root / "saves", target_is_directory=True)
     assert save_isolation.path_in_session_root(root / "inner") is False
 
+    # `..` after a link collapses to a path inside the root, but still passes
+    # through the link.
+    (root / "child").mkdir()
+    (root / "hop").symlink_to(root / "child", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "hop" / ".." / "saves") is False
+
     # The temp dir itself may be named through a link, as on macOS.
     (tmp_path / "named").symlink_to(temp, target_is_directory=True)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "named"))

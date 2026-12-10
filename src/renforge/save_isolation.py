@@ -454,6 +454,10 @@ def path_in_session_root(value: str | Path) -> bool:
     """
     try:
         expanded = Path(value).expanduser()
+        if ".." in expanded.parts:
+            # `<root>/link/../home` collapses to `<root>/home` both ways, yet
+            # it passes through the link; no session path is spelled with `..`.
+            return False
         resolved = expanded.resolve()
         named_temp = Path(os.path.abspath(tempfile.gettempdir()))
         temp = named_temp.resolve()
