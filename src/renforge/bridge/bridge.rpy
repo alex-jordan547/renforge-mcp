@@ -4626,7 +4626,13 @@ init python:
             sayer = getattr(node, "who", None)
         except Exception:
             sayer = None
-        if sayer == "extend" and isinstance(recorded, builtins.str):
+        extends = sayer == "extend"
+        if not extends and isinstance(sayer, builtins.str) and sayer.isidentifier():
+            # `define more = extend`: a plain store name bound to the same
+            # callable. A lookup only; the sayer expression is never evaluated.
+            extend = getattr(renpy.store, "extend", None)
+            extends = extend is not None and getattr(renpy.store, sayer, None) is extend
+        if extends and isinstance(recorded, builtins.str):
             interjection = getattr(renpy.config, "extend_interjection", "") or ""
             return recorded + interjection + raw
         return raw

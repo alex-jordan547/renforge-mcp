@@ -5180,6 +5180,25 @@ def test_an_extend_on_an_older_engine_records_the_extended_line(running_bridge, 
     assert running_bridge.client.get_state().get("dialogue") == "Hello{fast} again"
 
 
+def test_an_alias_of_extend_on_an_older_engine_extends_too(running_bridge, monkeypatch):
+    """8.0-8.2: ``define more = extend`` extends the previous line like ``extend`` itself."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    extend = object()
+    monkeypatch.setattr(running_bridge.store, "extend", extend, raising=False)
+    monkeypatch.setattr(running_bridge.store, "more", extend, raising=False)
+    monkeypatch.setattr(running_bridge.store, "other", object(), raising=False)
+    _say_statement(running_bridge, monkeypatch, who="more", raw=" again", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Hello{fast} again"
+    # Any other sayer shows only its own line.
+    _say_statement(running_bridge, monkeypatch, who="other", raw="New line", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "New line"
+
+
 def test_a_sayer_that_does_not_record_its_line_is_still_recorded(running_bridge, monkeypatch):
     """A character with record_say=False (like ``centered``) leaves _last_say_what at the previous line."""
     import sys
