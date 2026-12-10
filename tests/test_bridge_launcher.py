@@ -619,6 +619,38 @@ def test_partial_savedir_cleanup_never_reports_a_dangling_link_it_left(
     assert result["files_deleted"] == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_partial_savedir_cleanup_reports_a_removed_link_to_a_folder(
+    monkeypatch, tmp_path: Path
+) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    savedir = tmp_path / "renforge-saves"
+    savedir.mkdir()
+    linked = savedir / "linked"
+    linked.symlink_to(target, target_is_directory=True)
+
+    def partial_rmtree(_path, **_kwargs):
+        linked.unlink()
+        raise OSError("locked")
+
+    _patch_launcher_rmtree(monkeypatch, partial_rmtree)
+    session = BridgeSession(
+        _FakeProcess(),
+        _FakeClient(),
+        project_root,
+        temporary_savedir=savedir,
+        cleanup_savedir=True,
+    )
+
+    result = session.close()
+
+    assert result["files_deleted"] == [linked.as_posix()]
+    assert target.is_dir()
+
+
 def test_cleanup_receipt_claims_nothing_it_cannot_check(tmp_path: Path) -> None:
     """Only a missing entry counts as deleted; any other lstat error claims nothing."""
     from renforge.bridge.launcher import _entry_gone

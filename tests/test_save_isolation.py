@@ -1826,6 +1826,36 @@ def test_a_linked_session_root_is_not_a_session_root(tmp_path: Path) -> None:
     assert _session_root_is_ours(linked) is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_path_that_reaches_a_session_root_through_a_link_is_not_in_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Whoever owns the link can point it elsewhere after the check, so only
+    # a path that names the root itself counts.
+    import tempfile
+
+    import renforge.save_isolation as save_isolation
+
+    temp = tmp_path / "temp"
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    root = temp / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+
+    (temp / "alias").symlink_to(root, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "alias" / "saves") is False
+    (temp / "up").symlink_to(temp, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "up" / root.name / "saves") is False
+    (root / "inner").symlink_to(root / "saves", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "inner") is False
+
+    # The temp dir itself may be named through a link, as on macOS.
+    (tmp_path / "named").symlink_to(temp, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "named"))
+    assert save_isolation.path_in_session_root(tmp_path / "named" / root.name / "saves") is True
+    assert save_isolation.path_in_session_root(root / "saves") is True
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
 def test_a_session_root_another_user_made_is_not_a_session_root(tmp_path: Path, monkeypatch) -> None:
     # The shared temp dir lets anyone make a renforge-session-* folder;

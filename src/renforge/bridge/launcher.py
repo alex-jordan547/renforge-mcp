@@ -482,10 +482,13 @@ def _existing_paths(root: Path) -> list[Path]:
     if not root.exists():
         return []
     paths: list[Path] = []
-    for current, _directories, filenames in os.walk(root):
+    for current, directories, filenames in os.walk(root):
         base = Path(current)
         paths.append(base)
         paths.extend(base / name for name in filenames)
+        # os.walk lists a link to a folder among the folders and never enters
+        # it, so it would otherwise be missing from the receipt.
+        paths.extend(base / name for name in directories if (base / name).is_symlink())
     return paths
 
 

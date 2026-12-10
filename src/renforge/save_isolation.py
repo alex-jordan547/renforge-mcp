@@ -446,20 +446,39 @@ def path_in_session_root(value: str | Path) -> bool:
 
     Session roots are ``tempfile.mkdtemp(prefix=SESSION_PREFIX)`` folders, so
     nothing outside one is session-private. The root must exist as a real
-    folder and, on POSIX, belong to this user (see :func:`_session_root_is_ours`).
+    folder and, on POSIX, belong to this user (see :func:`_session_root_is_ours`),
+    and the path must name it directly, never through a link.
     A path that cannot be resolved is not session-private either: callers
     deciding whether storage is isolated must treat an unknown location as
     the player's.
     """
     try:
-        resolved = Path(value).expanduser().resolve()
-        temp = Path(tempfile.gettempdir()).resolve()
+        expanded = Path(value).expanduser()
+        resolved = expanded.resolve()
+        named_temp = Path(os.path.abspath(tempfile.gettempdir()))
+        temp = named_temp.resolve()
         relative = resolved.relative_to(temp)
+        spelled = Path(os.path.abspath(expanded))
     except (OSError, RuntimeError, ValueError, TypeError):
         return False
     if not (relative.parts and relative.parts[0].startswith(SESSION_PREFIX)):
         return False
+    if not _spelled_without_links(spelled, relative, (temp, named_temp)):
+        return False
     return _session_root_is_ours(temp / relative.parts[0])
+
+
+def _spelled_without_links(spelled: Path, relative: Path, temps: tuple[Path, ...]) -> bool:
+    """Whether *spelled* names ``<temp>/<relative>`` itself, not a link to it.
+
+    A path that only reaches a session root through a link is not
+    session-private: whoever owns the link can point it elsewhere after this
+    check. The temp dir may be spelled either as ``tempfile`` names it or
+    resolved; below it every component must be the real entry's name.
+    """
+    return any(
+        os.path.normcase(spelled) == os.path.normcase(temp / relative) for temp in temps
+    )
 
 
 def _session_root_is_ours(root: Path) -> bool:
