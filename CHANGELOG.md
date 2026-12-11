@@ -12,17 +12,21 @@ versioning.
 ### Fixed
 
 - The dashboard answers malformed requests with a 400 naming the field
-  instead of acting on a coerced value: a boolean, non-finite or
+  instead of acting on a coerced value: a boolean, non-numeric or
   out-of-range launch `timeout` (a huge integer was a 500), an unknown
-  `display`/`audio` (a typo fetched the SDK before failing), a non-string
-  `version` or non-boolean `cleanup_on_stop` on `/api/warp` (`"false"`
-  became true), a missing or non-string `expr`, a set-var `name` that is not
-  a Python identifier, a boolean or negative screenshot size, a choice
-  `index` that is not a non-negative integer or an empty choice `text`
-  (which matched every choice), and an unknown control action. A launch
-  `timeout` of zero or less means the default deadline, as for
-  `renforge_launch`, and `{"warp": ""}` on `/api/live/launch` no longer
-  restarts the running game.
+  `display`/`audio` (a typo fetched the SDK before failing), a missing,
+  blank or whitespace-only `expr`, a set-var `name` that is not a Python
+  identifier, a screenshot size that is not a non-negative integer, a
+  choice `index` that is not a non-negative integer or a blank choice
+  `text` alone (which matched every choice; beside a valid `index` it is
+  ignored), and an unknown control action. `/api/warp` and
+  `/api/screenshot` no longer coerce their input: they refuse a `null`,
+  empty or non-string `version`/`display`/`audio`, a non-boolean
+  `cleanup_on_stop` (`"false"` became true), a numeric-string `timeout`,
+  and a string, float or boolean size, with the same checks as
+  `/api/live/launch`. A launch `timeout` of zero or less means the default
+  deadline, as for `renforge_launch`, and `{"warp": ""}` on
+  `/api/live/launch` no longer restarts the running game.
 - `renforge_set_var` refuses a name that is not a Python identifier. The
   bridge stored `""` or a dotted name under that literal name, changed
   nothing the game reads, and reported success. A scenario `set` step now
@@ -32,8 +36,9 @@ versioning.
   when a running game would be reused; before, only a fresh launch refused
   it, and reuse reported success. The dashboard refuses it up front with
   `launch_display_invalid`.
-- Every error code the dashboard server returns has a dashboard message;
-  16 showed the generic "Unexpected error".
+- Every error code the dashboard server returns has a dashboard message,
+  in English and Chinese: 11 existing codes showed the generic "Unexpected
+  error", and the 5 codes added above have messages too.
 
 ## [0.7.6] - 2026-11-18
 
