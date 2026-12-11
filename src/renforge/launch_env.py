@@ -71,11 +71,22 @@ class EnvironmentCapabilities:
 
 DISPLAY_STRATEGIES = frozenset({"auto", "native", "xvfb", "external", "none"})
 # "none" is accepted as a name, but every launch refuses it, including one that
-# would reuse a running session (resolve_display_strategy, called by
-# tools.live.launch_game before reuse): Ren'Py needs a display. The dashboard
+# would reuse a running session (display_none_error, raised by
+# resolve_display_strategy and returned by tools.live.launch_game before
+# reuse): Ren'Py needs a display. The dashboard
 # offers only the launchable ones.
 LAUNCHABLE_DISPLAY_STRATEGIES = DISPLAY_STRATEGIES - {"none"}
 AUDIO_STRATEGIES = frozenset({"auto", "native", "dummy", "none"})
+
+
+def display_none_error() -> LaunchError:
+    """The refusal every launch gives display='none', fresh or reused."""
+    return LaunchError(
+        "DISPLAY_UNAVAILABLE",
+        "display='none' is not supported; Ren'Py requires a display surface.",
+        phase="detecting_environment",
+        suggested_fix="Use display='auto' or display='xvfb'.",
+    )
 
 
 def _detect_environment_name(env: dict[str, str] | None = None) -> str:
@@ -181,12 +192,7 @@ def resolve_display_strategy(
         return "xvfb", {}
 
     if strategy == "none":
-        raise LaunchError(
-            "DISPLAY_UNAVAILABLE",
-            "display='none' is not supported; Ren'Py requires a display surface.",
-            phase="detecting_environment",
-            suggested_fix="Use display='auto' or display='xvfb'.",
-        )
+        raise display_none_error()
 
     # auto
     if capabilities.display_available:
@@ -229,6 +235,7 @@ __all__ = [
     "LAUNCHABLE_DISPLAY_STRATEGIES",
     "LaunchError",
     "detect_environment",
+    "display_none_error",
     "resolve_audio_strategy",
     "resolve_display_strategy",
 ]
