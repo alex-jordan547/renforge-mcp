@@ -11,14 +11,33 @@ def _json_safe(value: Any) -> Any:
 
     Python's JSON reader accepts ``1e309`` and ``NaN`` but JSONResponse cannot
     write them back, so echoing a rejected value would turn a 400 into a 500.
+    The copy is made without recursion: a request can nest values deeper
+    than Python's recursion limit allows a recursive walk.
     """
-    if isinstance(value, float) and not math.isfinite(value):
-        return repr(value)
-    if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    return value
+
+    def shallow(item: Any) -> Any:
+        if isinstance(item, float) and not math.isfinite(item):
+            return repr(item)
+        if isinstance(item, dict):
+            return {}
+        if isinstance(item, (list, tuple)):
+            return []
+        return item
+
+    root = shallow(value)
+    pending = [(value, root)] if isinstance(value, (dict, list, tuple)) else []
+    while pending:
+        source, copy = pending.pop()
+        items = source.items() if isinstance(source, dict) else enumerate(source)
+        for key, item in items:
+            converted = shallow(item)
+            if isinstance(copy, dict):
+                copy[key] = converted
+            else:
+                copy.append(converted)
+            if isinstance(item, (dict, list, tuple)):
+                pending.append((item, converted))
+    return root
 
 
 def error_response(

@@ -1095,3 +1095,29 @@ def test_a_rejected_value_json_cannot_carry_is_still_a_400(tmp_path: Path, route
 
     assert response.status_code == 400, response.text
     assert response.json()["error_code"] == code
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_a_deeply_nested_rejected_value_is_still_a_400(tmp_path: Path) -> None:
+    """The details are made JSON-safe without recursion: 600 nested arrays still come back as the 400."""
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"), raise_server_exceptions=False)
+    body = '{"expr": ' + "[" * 600 + "NaN" + "]" * 600 + "}"
+
+    response = client.post("/api/eval?token=token", content=body, headers={"content-type": "application/json"})
+
+    assert response.status_code == 400, response.text[:200]
+    assert response.json()["error_code"] == "eval_expr_invalid"
+
+
+def test_json_safe_keeps_shape_and_converts_non_finite_floats() -> None:
+    from renforge.ui.errors import _json_safe
+
+    value = {"a": [1, float("inf"), ("x", {"b": float("nan")})], "c": None, "d": -float("inf")}
+    assert _json_safe(value) == {"a": [1, "inf", ["x", {"b": "nan"}]], "c": None, "d": "-inf"}
+    deep: list = [1.5]
+    for _ in range(5000):
+        deep = [deep]
+    safe = _json_safe(deep)
+    for _ in range(5000):
+        safe = safe[0]
+    assert safe == [1.5]

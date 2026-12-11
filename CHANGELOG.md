@@ -11,6 +11,8 @@ versioning.
 
 ### Fixed
 
+- The dashboard returns its structured 400 for a rejected value nested
+  deeper than Python's recursion limit.
 - `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
   with no colon after the line number) and reports their file and line.
   Previously such a line was dropped, unless its text happened to contain
