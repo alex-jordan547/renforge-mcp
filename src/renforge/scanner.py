@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import io
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List
+
+from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
 
 
 LABEL_RE = re.compile(
@@ -78,10 +82,11 @@ def scan_project(project_path: str) -> Dict[str, Any]:
         return result
 
     game_root = os.path.join(project_root, "game")
-    if not os.path.isdir(game_root):
+    if not os.path.isdir(game_root) or not resolves_inside(Path(game_root), Path(project_root)):
+        # A game/ link that leads out of the project would scan another tree.
         return result
 
-    for root, _dirs, filenames in os.walk(game_root):
+    for root, _dirs, filenames in walk_nofollow(game_root):
         for fname in sorted(filenames):
             if not fname.endswith(".rpy"):
                 continue
@@ -90,10 +95,12 @@ def scan_project(project_path: str) -> Dict[str, Any]:
             rel_file = _relative_path(project_root, file_path)
 
             try:
-                with open(file_path, "r", encoding="utf-8", errors="replace") as fp:
-                    lines = fp.readlines()
+                # Refuses a link: a linked .rpy could point anywhere.
+                lines = io.StringIO(read_text_nofollow(Path(file_path), errors="replace")).readlines()
             except Exception:
-                result["files"].append({"file": rel_file, "line_count": 0})
+                # A linked file is left out; any other unreadable one is listed empty.
+                if not os.path.islink(file_path):
+                    result["files"].append({"file": rel_file, "line_count": 0})
                 continue
 
             result["files"].append({"file": rel_file, "line_count": len(lines)})

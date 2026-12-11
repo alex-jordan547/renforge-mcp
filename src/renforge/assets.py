@@ -9,10 +9,11 @@ stays the source of truth via ``lint``.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any
+
+from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tga", ".bmp"}
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".mp2", ".wma"}
@@ -31,7 +32,7 @@ def _game_dir(project_path: str | Path) -> Path:
 
 
 def _iter_rpy(game: Path):
-    for root, _dirs, files in os.walk(game):
+    for root, _dirs, files in walk_nofollow(game):
         for name in files:
             if name.endswith(".rpy"):
                 yield Path(root) / name
@@ -55,13 +56,14 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
         "missing_files": [],
         "undefined_images": [],
     }
-    if not game.is_dir():
+    # A game/ link that leads out of the project would scan another tree.
+    if not game.is_dir() or not resolves_inside(game, game.parent):
         result["error"] = f"no game/ directory under {project_path}"
         return result
 
     # 1. Asset files on disk (relative to game/, posix-style).
     disk_files: list[str] = []
-    for root, _dirs, files in os.walk(game):
+    for root, _dirs, files in walk_nofollow(game):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:
                 rel = (Path(root) / name).relative_to(game).as_posix()
@@ -75,7 +77,8 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     shown_images: set[str] = set()
     for rpy in _iter_rpy(game):
         try:
-            text = rpy.read_text(encoding="utf-8", errors="replace")
+            # Refuses a link: a linked .rpy could point anywhere.
+            text = read_text_nofollow(rpy, errors="replace")
         except OSError:
             continue
         for line in text.splitlines():

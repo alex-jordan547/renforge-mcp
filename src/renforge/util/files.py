@@ -10,7 +10,7 @@ import struct
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Iterable, NoReturn, Union
+from typing import Any, Iterable, Iterator, NoReturn, Union
 
 DATA_ENCODING: str = "utf-8"
 FILE_MODE: int = 0o644
@@ -72,6 +72,30 @@ def hash_file_nofollow(path: Path) -> str:
         return digest.hexdigest()
     finally:
         os.close(fd)
+
+
+def resolves_inside(path: Path, root: Path) -> bool:
+    """Whether ``path``, after following links, is ``root`` or inside it.
+
+    A project's ``game`` folder can itself be a link; scanning through one
+    that points elsewhere would read files outside the project.
+    """
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """Read a regular file as text, refusing symlinks.
+
+    Game folders are untrusted: a linked ``.rpy`` must not make RenForge read
+    and report a file elsewhere on the machine. Raises ``OSError`` for links.
+    """
+    fd, _opened = _open_regular_nofollow(Path(path))
+    # Text mode, like Path.read_text: universal newlines.
+    with open(fd, "r", encoding=encoding, errors=errors) as handle:
+        return handle.read()
 
 
 def copy_regular_file_nofollow(
@@ -902,6 +926,41 @@ def _component_is_link(path: Path) -> bool:
     if os.name == "nt":
         return path.is_symlink() or _win_is_reparse(path)
     return _is_symlink(path)
+
+
+def is_link(path: Path) -> bool:
+    """True when *path* itself is a symlink or, on Windows, a junction or other reparse point.
+
+    A missing path is not a link. Raises :class:`PrivatePathError` when
+    Windows cannot read the path's attributes.
+    """
+    return _component_is_link(Path(path))
+
+
+def walk_nofollow(top: str | Path) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Walk ``top`` like :func:`os.walk`, never descending into a linked folder.
+
+    ``os.walk`` skips a symlinked folder, but on Windows a junction is not a
+    symlink, so a scan of ``game/`` would read whatever tree it points to.
+    Each folder :func:`is_link` reports, or whose attributes cannot be read,
+    is pruned. ``top`` itself is walked even when it is a link (a project's
+    ``game`` folder may be one that stays inside the project): a caller
+    checks where it leads first, with :func:`resolves_inside`. Files are
+    still listed as found: a caller that opens one checks it itself (for
+    example with :func:`read_text_nofollow`).
+    """
+    for root, dirs, filenames in os.walk(top):
+        dirs[:] = [name for name in dirs if not _linked_folder(Path(root) / name)]
+        yield root, dirs, filenames
+
+
+def _linked_folder(path: Path) -> bool:
+    try:
+        return is_link(path)
+    except (PrivatePathError, OSError):
+        # Fail closed: an unreadable reparse state may be a junction, and a
+        # POSIX folder listed without search permission cannot be inspected.
+        return True
 
 
 def _reject_link_components(path: Path, *, code: str, include_leaf: bool) -> Path:

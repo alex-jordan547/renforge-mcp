@@ -14,6 +14,7 @@ from typing import Any
 
 from .project import RenpyProject
 from .sdk import RenpySdk
+from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
 from .util.subprocess import run_command
 
 _TL_DIR = "tl"
@@ -115,8 +116,10 @@ def export_dialogue(sdk: RenpySdk, project: RenpyProject, language: str = "None"
 
 def list_translation_strings(project_path: str | Path, language: str) -> list[dict[str, Any]]:
     """Parse real translation blocks (dialogue & strings) from game/tl/<language>/*.rpy."""
-    tl_dir = Path(project_path).expanduser().resolve() / "game" / "tl" / language
-    if not tl_dir.is_dir():
+    root = Path(project_path).expanduser().resolve()
+    tl_dir = root / "game" / "tl" / language
+    # A link that leads out of the project would read another tree.
+    if not tl_dir.is_dir() or not resolves_inside(tl_dir, root):
         return []
 
     strings = []
@@ -137,9 +140,11 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     )
     
     # scan for any .rpy files under the language directory
-    for rpy_file in sorted(tl_dir.glob("**/*.rpy")):
+    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_nofollow(tl_dir) for name in names)
+    for rpy_file in sorted(path for path in rpy_files if path.name.endswith(".rpy")):
         try:
-            content = rpy_file.read_text(encoding="utf-8")
+            # Refuses a link: a linked .rpy could point anywhere.
+            content = read_text_nofollow(rpy_file)
         except Exception:
             continue
             
