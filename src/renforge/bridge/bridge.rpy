@@ -1185,9 +1185,8 @@ init python:
         colon is refused too: on Windows ``page:name`` is stream syntax,
         writing a stream of the file ``page`` rather than a save file.
         """
-        import ntpath
-        if (any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in (".", "..")
-                or ntpath.splitdrive(slot)[0]):
+        # Every Windows drive ("C:", a UNC share) has a colon or a separator.
+        if any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in (".", ".."):
             return {"ok": False, "code": "SAVE_SLOT_INVALID",
                 "error": "slot must be a save slot name such as 1-1 or quick-1, not a path"}
         return None

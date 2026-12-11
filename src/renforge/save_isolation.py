@@ -659,10 +659,9 @@ def slot_name_error(slot: str) -> str | None:
     of the file ``page`` rather than a save file. The bridge's
     ``_renforge_slot_name_error`` keeps the same rule.
     """
-    # Both separators on every OS (os.sep and os.altsep are among them), a
-    # colon, and a Windows drive such as "C:", which os.path.join honours there.
-    if (any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}
-            or PureWindowsPath(slot).drive):
+    # Both separators on every OS (os.sep and os.altsep are among them) and a
+    # colon. Every Windows drive ("C:", "\\\\server\\share") has one of them.
+    if any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}:
         return "slot must be a save slot name such as 1-1 or quick-1, not a path"
     return None
 
