@@ -14,6 +14,11 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
+  with no colon after the line number) and reports their file and line.
+  Previously such a line was dropped, unless its text happened to contain
+  "error", "warning" or "info", in which case it was reported with no file and
+  line 0.
 - Shadow lint never deletes a shadow folder it did not create, keeps the lint
   verdict when its cleanup fails, and treats a linked folder under `game/`
   that holds compiled or `_ren.py` scripts as incomplete instead of skipping it.
