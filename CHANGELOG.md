@@ -11,6 +11,30 @@ versioning.
 
 ### Fixed
 
+- The dashboard answers malformed requests with a 400 naming the field
+  instead of acting on a coerced value: a boolean, non-finite or
+  out-of-range launch `timeout` (a huge integer was a 500), an unknown
+  `display`/`audio` (a typo fetched the SDK before failing), a non-string
+  `version` or non-boolean `cleanup_on_stop` on `/api/warp` (`"false"`
+  became true), a missing or non-string `expr`, a set-var `name` that is not
+  a Python identifier, a boolean or negative screenshot size, a choice
+  `index` that is not a non-negative integer or an empty choice `text`
+  (which matched every choice), and an unknown control action. A launch
+  `timeout` of zero or less means the default deadline, as for
+  `renforge_launch`, and `{"warp": ""}` on `/api/live/launch` no longer
+  restarts the running game.
+- `renforge_set_var` refuses a name that is not a Python identifier. The
+  bridge stored `""` or a dotted name under that literal name, changed
+  nothing the game reads, and reported success. A scenario `set` step now
+  fails when the write is refused, and an `advance` step fails on a count
+  outside its schema (`"3"`, `0`, `2.9`) instead of advancing once.
+- A launch with `display="none"` is refused with `DISPLAY_UNAVAILABLE` also
+  when a running game would be reused; before, only a fresh launch refused
+  it, and reuse reported success. The dashboard refuses it up front with
+  `launch_display_invalid`.
+- Every error code the dashboard server returns has a dashboard message;
+  16 showed the generic "Unexpected error".
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
