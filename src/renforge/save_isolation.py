@@ -34,7 +34,9 @@ from .util.files import (
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     replace_file_at_nofollow,
+    resolves_inside,
     scan_directory_nofollow,
+    stays_inside,
 )
 
 EXISTING_TOKENS: frozenset[str] = frozenset({"existing", "default"})
@@ -524,12 +526,17 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     game folder is the game's own, so a FIFO swapped in or a huge sparse file
     must not hang or exhaust an observational listing.
     """
-    game_dir = Path(project_root) / "game"
-    if not game_dir.is_dir():
+    root = Path(project_root)
+    game_dir = root / "game"
+    # A game/ or a script that links out of the project is not read, as in
+    # the project scans.
+    if not game_dir.is_dir() or not resolves_inside(game_dir, root):
         return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
+        if not stays_inside(path, root):
+            continue
         try:
             resolved = path.resolve()
         except (OSError, RuntimeError, ValueError):

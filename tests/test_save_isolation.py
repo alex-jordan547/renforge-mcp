@@ -734,6 +734,27 @@ def test_parse_save_directory_accepts_tabs_and_crlf(tmp_path):
     assert parse_save_directory(tmp_path) == "Game-123"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_parse_save_directory_reads_no_link_that_leads_out_of_the_project(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "options.rpy").write_text('define config.save_directory = "outside-1"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "shared.rpy").write_text('define config.save_directory = "inside-1"\n', encoding="utf-8")
+
+    (project / "game" / "options.rpy").symlink_to(outside / "options.rpy")
+    assert parse_save_directory(project) is None
+    # A link that stays inside the project is read, as Ren'Py reads it.
+    (project / "game" / "shared.rpy").symlink_to(project / "shared.rpy")
+    assert parse_save_directory(project) == "inside-1"
+
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "game").symlink_to(outside, target_is_directory=True)
+    assert parse_save_directory(linked) is None
+
+
 def test_parse_save_directory_does_not_join_lines(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
