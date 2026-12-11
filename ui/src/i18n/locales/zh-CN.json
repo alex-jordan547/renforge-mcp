@@ -90,6 +90,7 @@
     "launch_audio_invalid": "启动音频模式无效（可选 auto、native、dummy、none）",
     "launch_cleanup_on_stop_invalid": "停止时清理必须为是或否",
     "launch_display_invalid": "启动显示模式无效（可选 auto、native、xvfb、external）",
+    "launch_editor_invalid": "启动编辑器选项必须为是或否",
     "launch_home_invalid": "启动主目录无效",
     "launch_language_invalid": "启动语言无效",
     "launch_persistent_invalid": "持久数据模式无效（可选 auto、existing、empty）",

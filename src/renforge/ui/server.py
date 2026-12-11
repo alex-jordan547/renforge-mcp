@@ -776,7 +776,9 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 code="launch_timeout_invalid",
                 error="timeout must be a number of seconds that fits in a float",
                 status_code=400,
-                details={"timeout": timeout},
+                # Infinity and NaN cannot be written as JSON, so a float is
+                # echoed as its text.
+                details={"timeout": repr(timeout) if isinstance(timeout, float) else timeout},
             )
         return _isolation_option_error(payload)
 

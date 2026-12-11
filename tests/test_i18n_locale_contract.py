@@ -456,3 +456,7 @@ def test_every_dashboard_error_code_has_a_message() -> None:
     english = _load_json(EN_FILE)["errors"]
     assert sorted(codes - cases) == []
     assert sorted(code for code in codes if code not in english) == []
+    # The dashboard has no fallback language, so a code missing here shows
+    # its raw key to a Chinese reader.
+    chinese = _load_json(ZH_FILE)["errors"]
+    assert sorted(code for code in codes if code not in chinese) == []

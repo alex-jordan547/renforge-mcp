@@ -896,6 +896,29 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("literal", ["1e309", "-1e309", "NaN", "Infinity"])
+@pytest.mark.parametrize(
+    ("route", "rest"),
+    [("/api/live/launch", ""), ("/api/warp", '"target": "start", ')],
+)
+def test_a_timeout_json_cannot_carry_is_refused_not_a_server_error(tmp_path: Path, route, rest, literal) -> None:
+    # Python's JSON reader turns these into inf or nan, which the error
+    # response could not serialize back.
+    project = _project_root(tmp_path)
+    client = TestClient(create_ui_app(project, ui_token="token"), raise_server_exceptions=False)
+
+    response = client.post(
+        f"{route}?token=token",
+        content="{" + rest + f'"timeout": {literal}' + "}",
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "launch_timeout_invalid"
+    assert isinstance(response.json()["details"]["timeout"], str)
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 @pytest.mark.parametrize(
     ("route", "body", "code"),
     [
