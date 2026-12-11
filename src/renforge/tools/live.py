@@ -2670,8 +2670,15 @@ def run_scenario(
             if action == "set":
                 if not isinstance(payload, dict):
                     raise ValueError("set payload must be an object of name→value")
+                # Check every name first, so a refused name writes nothing.
+                bad_names = [name for name in payload if not is_variable_name(name)]
+                if bad_names:
+                    raise ValueError(
+                        "not a variable name (a Python identifier that is not a keyword): %s"
+                        % ", ".join(map(repr, bad_names))
+                    )
                 for var_name, var_value in payload.items():
-                    reply = set_var(project_path, str(var_name), var_value)
+                    reply = set_var(project_path, var_name, var_value)
                     if not reply.get("ok"):
                         raise RuntimeError(reply.get("error") or "set %s failed" % var_name)
                 last_action = "set(%s)" % ", ".join(str(k) for k in payload)
