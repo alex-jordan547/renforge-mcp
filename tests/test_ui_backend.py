@@ -131,7 +131,6 @@ def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path,
     import renforge.ui.server as server
     from renforge.translation import invalid_language
 
-
     monkeypatch.setattr(
         server.project_ops, "translation_stats", lambda *_a, **_k: pytest.fail("Ren'Py must not run")
     )
