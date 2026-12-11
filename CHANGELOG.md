@@ -23,7 +23,8 @@ versioning.
   verdict when its cleanup fails, and treats a linked folder under `game/`
   that holds compiled or `_ren.py` scripts as incomplete instead of skipping it.
 - Linked-directory scans share one time and entry budget per shadow, and a
-  lint whose child process keeps the pipes open keeps its output.
+  lint whose child process keeps the pipes open keeps its output. A lint that
+  times out keeps the stderr written before the timeout message.
 - On Windows a `staged` key spelled `Game/...` names the project's `game/` file.
 
 ## [0.7.6] - 2026-11-18

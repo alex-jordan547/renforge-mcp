@@ -69,6 +69,18 @@ def test_run_command_bounded_still_reports_timeouts() -> None:
     assert "timed out" in result.stderr
 
 
+def test_run_command_bounded_timeout_keeps_stderr_written_before_it() -> None:
+    result = run_command(
+        [sys.executable, "-c", "import sys, time; sys.stderr.write('diag\\n'); sys.stderr.flush(); time.sleep(5)"],
+        timeout=1,
+        max_output_bytes=1024,
+    )
+
+    assert result.timed_out is True
+    assert result.stderr.startswith("diag\n")
+    assert "timed out" in result.stderr
+
+
 @pytest.mark.skipif(os.name != "posix", reason="uses sh to leave a descendant holding the pipes")
 def test_run_command_bounded_keeps_output_when_a_descendant_holds_the_pipes(
     monkeypatch,

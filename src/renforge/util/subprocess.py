@@ -120,10 +120,12 @@ def _run_command_bounded(
             truncated[index] = True
 
     stdout = _decode_bounded_output(bytes(buffers[0]))
+    stderr = _decode_bounded_output(bytes(buffers[1]))
     if timed_out:
-        stderr = f"Command timed out after {timeout}s"
+        # Keep what the child wrote before it timed out.
+        message = f"Command timed out after {timeout}s"
+        stderr = f"{stderr.rstrip()}\n{message}" if stderr.strip() else message
     else:
-        stderr = _decode_bounded_output(bytes(buffers[1]))
         if check and returncode != 0:
             raise subprocess.CalledProcessError(
                 returncode,
