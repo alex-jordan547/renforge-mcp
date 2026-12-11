@@ -23,7 +23,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .. import session_registry
 from ..bridge.launcher import normalize_language
-from ..launch_env import AUDIO_STRATEGIES, DISPLAY_STRATEGIES, LaunchError
+from ..launch_env import AUDIO_STRATEGIES, LAUNCHABLE_DISPLAY_STRATEGIES, LaunchError
 from ..tools import live
 from ..tools import project_ops
 from ..lint import run_lint
@@ -744,7 +744,7 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             )
         # Checked here, not first in the launch worker, so a typo does not
         # fetch the SDK before it fails.
-        for field, allowed in (("display", DISPLAY_STRATEGIES), ("audio", AUDIO_STRATEGIES)):
+        for field, allowed in (("display", LAUNCHABLE_DISPLAY_STRATEGIES), ("audio", AUDIO_STRATEGIES)):
             value = payload.get(field, "auto")
             if not isinstance(value, str) or value.strip().casefold() not in allowed:
                 return error_response(

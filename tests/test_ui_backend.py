@@ -904,6 +904,8 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
         ("/api/live/launch", {"timeout": 10**400}, "launch_timeout_invalid"),
         ("/api/warp", {"target": "start", "timeout": -(10**400)}, "launch_timeout_invalid"),
         ("/api/live/launch", {"display": "natvie"}, "launch_display_invalid"),
+        # Every launch refuses display='none', so the dashboard does not offer it.
+        ("/api/live/launch", {"display": "none"}, "launch_display_invalid"),
         ("/api/live/launch", {"audio": "loud"}, "launch_audio_invalid"),
         ("/api/warp", {"target": "start", "timeout": "abc"}, "launch_timeout_invalid"),
         ("/api/warp", {"target": "start", "version": False}, "launch_version_invalid"),
