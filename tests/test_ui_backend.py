@@ -1018,3 +1018,23 @@ def test_api_warp_forwards_valid_launch_options_unchanged(tmp_path: Path, monkey
         "cleanup_on_stop": False,
         "timeout": 30.0,
     }
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_select_choice_selects_by_index_when_the_text_is_blank(tmp_path: Path, monkeypatch) -> None:
+    # The dashboard sends a choice's caption with its index; a blank caption
+    # must not turn a usable index into a refusal (or match every choice).
+    import renforge.ui.server as server
+
+    calls = []
+    monkeypatch.setattr(
+        server.live,
+        "select_choice",
+        lambda project_path, **kwargs: calls.append(kwargs) or {"ok": True, "text": ""},
+    )
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post("/api/select-choice?token=token", json={"index": 2, "text": " "})
+
+    assert response.status_code == 200
+    assert calls == [{"text": None, "index": 2}]

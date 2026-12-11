@@ -946,9 +946,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         payload = _as_dict(await _read_json(request))
         text = payload.get("text")
         index = payload.get("index")
-        # An empty text would match every choice.
-        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         index_ok = index is None or (isinstance(index, int) and not isinstance(index, bool) and index >= 0)
+        # A blank text would match every choice. Beside a usable index (the
+        # dashboard sends both, and a caption can be blank) it is dropped and
+        # the index selects; alone it is refused.
+        if index_ok and index is not None and isinstance(text, str) and not text.strip():
+            text = None
+        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         if not text_ok or not index_ok or (text is None and index is None):
             return error_response(
                 code="select_choice_invalid",
