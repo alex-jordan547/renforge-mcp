@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .util.files import SCRIPT_SUFFIX, read_project_text, resolves_inside, stays_inside, walk_project
+from .util.files import read_project_text, resolves_inside, scan_target, walk_project
 
 
 LABEL_RE = re.compile(
@@ -85,6 +85,7 @@ def scan_project(project_path: str) -> Dict[str, Any]:
     if not os.path.isdir(game_root) or not resolves_inside(Path(game_root), Path(project_root)):
         # A game/ link that leads out of the project would scan another tree.
         return result
+    game_real = Path(game_root).resolve()
 
     for root, _dirs, filenames in walk_project(game_root):
         for fname in sorted(filenames):
@@ -96,10 +97,11 @@ def scan_project(project_path: str) -> Dict[str, Any]:
 
             try:
                 # Refuses a link that leads out of game/ or to a non-script.
-                lines = io.StringIO(read_project_text(Path(file_path), Path(game_root), errors="replace")).readlines()
+                lines = io.StringIO(read_project_text(Path(file_path), game_real, errors="replace")).readlines()
             except Exception:
-                # Such a link is left out; any other unreadable file is listed empty.
-                if stays_inside(Path(file_path), Path(game_root), suffix=SCRIPT_SUFFIX):
+                # A link that is refused, dangling or a loop is left out; any
+                # other unreadable file is listed empty.
+                if scan_target(Path(file_path), game_real) is not None:
                     result["files"].append({"file": rel_file, "line_count": 0})
                 continue
 

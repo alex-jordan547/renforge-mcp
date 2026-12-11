@@ -75,10 +75,11 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     quoted: set[str] = set()
     defined_images: set[str] = set()
     shown_images: set[str] = set()
+    game_real = game.resolve()
     for rpy in _iter_rpy(game):
         try:
             # Refuses a link that leads out of game/ or to a non-script.
-            text = read_project_text(rpy, game, errors="replace")
+            text = read_project_text(rpy, game_real, errors="replace")
         except OSError:
             continue
         for line in text.splitlines():

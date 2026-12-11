@@ -34,10 +34,9 @@ from .util.files import (
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     replace_file_at_nofollow,
-    SCRIPT_SUFFIX,
     resolves_inside,
     scan_directory_nofollow,
-    stays_inside,
+    scan_target,
 )
 
 EXISTING_TOKENS: frozenset[str] = frozenset({"existing", "default"})
@@ -533,19 +532,23 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     # game/, is not read, as in the project scans.
     if not game_dir.is_dir() or not resolves_inside(game_dir, root):
         return None
+    try:
+        game_real = game_dir.resolve()
+    except (OSError, RuntimeError):
+        return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
-        if not stays_inside(path, game_dir, suffix=SCRIPT_SUFFIX):
+        # The path checked is the path read: a script inside game/, or the
+        # resolved target of a link to one.
+        target = scan_target(path, game_real)
+        if target is None:
             continue
-        try:
-            resolved = path.resolve()
-        except (OSError, RuntimeError, ValueError):
+        key = target if target != path else game_real / path.name
+        if key in seen:
             continue
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        text = _read_script_bounded(resolved)
+        seen.add(key)
+        text = _read_script_bounded(target)
         if text is None:
             continue
         match = SAVE_DIRECTORY_RE.search(text)

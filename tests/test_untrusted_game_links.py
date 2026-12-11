@@ -232,9 +232,10 @@ def test_is_link_counts_only_name_surrogate_reparse_points(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize(("tag", "link"), _REPARSE_TAGS, ids=_REPARSE_IDS)
-def test_walk_project_scans_a_reparse_folder_that_stays_inside_and_prunes_one_that_leads_out(
+def test_walk_project_checks_where_a_reparse_folder_leads_only_when_it_is_a_link(
     tmp_path: Path, monkeypatch, tag: int, link: bool
 ) -> None:
+    """A link is resolved and must stay inside game/; any other folder lies inside its parent."""
     root = tmp_path / "project"
     game = _game(root)
     for name in ("synced", "leaving"):
@@ -243,12 +244,13 @@ def test_walk_project_scans_a_reparse_folder_that_stays_inside_and_prunes_one_th
     _fake_reparse(monkeypatch, "synced", tag)
     _fake_reparse(monkeypatch, "leaving", tag)
     real_inside = files.resolves_inside
-    # "leaving" stands for a folder whose target lies outside game/.
+    # "leaving" stands for a folder whose target lies outside game/ if it redirects.
     monkeypatch.setattr(
         files, "resolves_inside", lambda path, tree: Path(path).name != "leaving" and real_inside(path, tree)
     )
     walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(game)]
-    assert "synced" in walked and "leaving" not in walked
+    assert "synced" in walked
+    assert ("leaving" in walked) is not link
 
 
 def _link_folder(link: Path, target: Path) -> None:
@@ -266,6 +268,75 @@ def _link_folder(link: Path, target: Path) -> None:
                 pytest.skip("cannot create a directory junction here")
     else:
         link.symlink_to(target, target_is_directory=True)
+
+
+def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path) -> None:
+    """On Windows real junctions, on POSIX symlinks: links inside game/ are walked, loops end."""
+    root = tmp_path / "project"
+    game = _game(root)
+    for folder, name in (("parts", "x.rpy"), ("m1", "a.rpy"), ("m2", "b.rpy")):
+        (game / folder).mkdir()
+        (game / folder / name).write_text(f"label {folder}_label:\n    return\n", encoding="utf-8")
+    _link_folder(game / "alias", game / "parts")
+    _link_folder(game / "parts" / "back", game)  # back to an ancestor
+    _link_folder(game / "m1" / "to2", game / "m2")  # mutual links
+    _link_folder(game / "m2" / "to1", game / "m1")
+
+    listed = [item["file"] for item in scan_project(str(root))["files"]]
+    assert {"game/script.rpy", "game/parts/x.rpy", "game/m1/a.rpy", "game/m2/b.rpy"} <= set(listed)
+    # Each script once directly, at most once more through a link; never through a loop.
+    assert len(listed) <= 6, listed
+    assert not any("/back/" in path or ("to1" in path and "to2" in path) for path in listed), listed
+    assert set(_list_script_files(root)["files"]) == set(listed)
+
+
+def test_a_tl_folder_linked_elsewhere_in_the_project_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    _outside_tree(root / "shared_tl" / "french")
+    _link_folder(game / "tl", root / "shared_tl")
+
+    assert list_languages(root) == []
+    assert list_translation_strings(root, "french") == []
+
+
+def test_a_link_swapped_after_the_check_is_not_read(tmp_path: Path, monkeypatch) -> None:
+    """The path checked is the path read: a link swapped between check and read changes nothing."""
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "lib").mkdir()
+    (game / "lib" / "real.rpy").write_text("label real_label:\n    return\n", encoding="utf-8")
+    outside = _outside_tree(tmp_path / "outside")
+    race = game / "race.rpy"
+    try:
+        race.symlink_to(game / "lib" / "real.rpy")
+    except OSError:
+        pytest.skip("symlinks are not available")
+    checked = files.scan_target
+
+    def check_then_swap(path, tree, **kwargs):
+        result = checked(path, tree, **kwargs)
+        if Path(path).name == "race.rpy":
+            race.unlink()
+            race.symlink_to(outside / "other.rpy")
+        return result
+
+    monkeypatch.setattr(files, "scan_target", check_then_swap)
+    text = files.read_project_text(race, game.resolve())
+    assert "real_label" in text and SECRET not in text
+
+
+@needs_symlinks
+def test_dangling_and_looping_links_are_not_listed(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "dangling.rpy").symlink_to(game / "lib" / "nope.rpy")
+    (game / "loop1.rpy").symlink_to(game / "loop2.rpy")
+    (game / "loop2.rpy").symlink_to(game / "loop1.rpy")
+    scripts = ["game/script.rpy"]
+    assert [item["file"] for item in scan_project(str(root))["files"]] == scripts
+    assert _list_script_files(root)["files"] == scripts
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == scripts
 
 
 def test_scans_do_not_walk_into_a_real_linked_folder_that_leads_out(tmp_path: Path) -> None:

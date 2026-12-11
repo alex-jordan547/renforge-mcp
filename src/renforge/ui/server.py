@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import stat
 from contextlib import asynccontextmanager
 import json
 import string
@@ -28,7 +29,7 @@ from ..tools import project_ops
 from ..translation import invalid_language
 from ..lint import run_lint
 from ..save_isolation import STATE_MODE_TOKENS, launch_state_mode_error
-from ..util.files import SCRIPT_SUFFIX, resolves_inside, stays_inside, walk_project
+from ..util.files import resolves_inside, scan_stat, walk_project
 from .activity import read_recent_activity, tail_activity
 from .graph import build_story_map, resolve_game_file_path, resolve_warp_target
 from .errors import error_response
@@ -206,19 +207,23 @@ def _browse_project_directories(project_root: Path, root_id: str | None, raw_pat
     }
 
 
+def _is_scanned_script(path: Path, game_real: Path) -> bool:
+    stats = scan_stat(path, game_real)
+    return stats is not None and stat.S_ISREG(stats.st_mode)
+
+
 def _list_script_files(project_root: Path) -> dict[str, Any]:
     game_root = project_root / "game"
     # A game/ link that leads out of the project would list another tree.
     if not game_root.is_dir() or not resolves_inside(game_root, project_root):
         return {"ok": True, "files": []}
     try:
+        game_real = game_root.resolve()
         files = sorted(
             "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
             for folder, _dirs, names in walk_project(game_root)
             for name in names
-            if name.endswith(".rpy")
-            and stays_inside(Path(folder) / name, game_root, suffix=SCRIPT_SUFFIX)
-            and (Path(folder) / name).is_file()
+            if name.endswith(".rpy") and _is_scanned_script(Path(folder) / name, game_real)
         )
     except OSError:
         return {"ok": False, "error": "could not list project scripts", "files": []}
