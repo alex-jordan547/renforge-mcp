@@ -519,6 +519,15 @@ def host_renpy_root(*, home: Path | None = None) -> Path:
     return host_home / ".renpy"
 
 
+def _entry_identity(path: Path) -> tuple[int, int] | None:
+    """The folder entry *path* itself, as ``(st_dev, st_ino)``, or None when it is missing."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def parse_save_directory(project_root: str | Path) -> str | None:
     """Return ``config.save_directory`` from ``game/*.rpy``, if defined.
 
@@ -536,9 +545,16 @@ def parse_save_directory(project_root: str | Path) -> str | None:
         return None
     # Only names ending in lower-case .rpy, the scripts Ren'Py loads: glob
     # matches *.rpy case-insensitively on Windows, as does a literal
-    # options.rpy. options.rpy is read first.
+    # options.rpy. The script the literal options.rpy names is read first:
+    # on a case-insensitive volume that is Options.rpy too, never OPTIONS.RPY.
     scripts = sorted(path for path in game_dir.glob("*.rpy") if path.name.endswith(SCRIPT_SUFFIX))
-    candidates = sorted(scripts, key=lambda path: path.name != "options.rpy")
+    options = _entry_identity(game_dir / "options.rpy")
+    candidates = sorted(
+        scripts,
+        key=lambda path: not (
+            options is not None and path.name.casefold() == "options.rpy" and _entry_identity(path) == options
+        ),
+    )
     seen: set[Path] = set()
     for path in candidates:
         # The path checked is the path read: a script in the resolved game/

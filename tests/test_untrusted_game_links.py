@@ -722,3 +722,29 @@ def test_assets_say_a_refused_game_folder_is_refused_not_missing(tmp_path: Path)
     error = analyze_assets(root)["error"]
     assert "no game/ directory" not in error and "not scanned" in error
 
+
+def test_the_save_folder_lookup_reads_options_rpy_first_in_any_case(tmp_path: Path, monkeypatch) -> None:
+    """Stand-in for a case-insensitive volume: the literal options.rpy names Options.rpy there."""
+    game = _game(tmp_path / "project")
+    (game / "00_override.rpy").write_text('define config.save_directory = "override-1"\n', encoding="utf-8")
+    (game / "Options.rpy").write_text('define config.save_directory = "options-1"\n', encoding="utf-8")
+    real_lstat = os.lstat
+
+    def lstat_ignoring_case(path, *args, **kwargs):
+        if Path(path) == game / "options.rpy":
+            path = game / "Options.rpy"
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat_ignoring_case)
+    assert parse_save_directory(game.parent) == "options-1"
+
+
+def test_the_save_folder_lookup_does_not_prefer_another_case_of_options_rpy(tmp_path: Path) -> None:
+    """On a case-sensitive volume Options.rpy is not options.rpy: name order decides."""
+    game = _game(tmp_path / "project")
+    (game / "00_override.rpy").write_text('define config.save_directory = "override-1"\n', encoding="utf-8")
+    (game / "Options.rpy").write_text('define config.save_directory = "options-1"\n', encoding="utf-8")
+    if (game / "options.rpy").exists():
+        pytest.skip("case-insensitive volume")
+    assert parse_save_directory(game.parent) == "override-1"
+
