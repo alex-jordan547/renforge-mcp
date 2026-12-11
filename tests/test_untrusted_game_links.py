@@ -709,3 +709,16 @@ def test_a_link_back_to_a_folder_holding_the_walk_is_still_a_loop(tmp_path: Path
     _link_folder(french / "top", game)
     walked = [Path(folder) for folder, _dirs, _names in files.walk_project(french, game.resolve())]
     assert walked == [french]
+
+
+# --- review round: CodeRabbit -----------------------------------------------
+
+
+def test_assets_say_a_refused_game_folder_is_refused_not_missing(tmp_path: Path) -> None:
+    missing = tmp_path / "empty"
+    missing.mkdir()
+    assert "no game/ directory" in analyze_assets(missing)["error"]
+    root = _linked_game(tmp_path, tmp_path / "outside")
+    error = analyze_assets(root)["error"]
+    assert "no game/ directory" not in error and "not scanned" in error
+

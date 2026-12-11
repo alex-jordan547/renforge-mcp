@@ -24,7 +24,10 @@ versioning.
   This holds for `renforge_scan_project`, `renforge_assets`,
   `renforge_find_references`, `renforge_languages`, the save-folder lookup
   behind `list_user` and `import`, and the dashboard's script list, story
-  map, file view and translation strings. `renforge_find_references`
+  map, file view and translation strings. `renforge_assets` reads no
+  asset, so it lists a linked asset under its link name when the link
+  leads to a file inside `game/`, whatever its name; it reports a refused
+  `game/` as not scanned rather than missing. `renforge_find_references`
   returned whole lines of the file a linked `.rpy` pointed to. A link from
   `game/` to a script elsewhere in the project, such as a shared folder, is
   no longer read either, so its labels are not found and jumps to them

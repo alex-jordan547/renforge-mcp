@@ -59,8 +59,11 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     }
     # A game/ link that leads out of the project, or to RenForge's state, would scan another tree.
     game_real = game_scan_root(game, game.parent)
-    if not game.is_dir() or game_real is None:
+    if not game.is_dir():
         result["error"] = f"no game/ directory under {project_path}"
+        return result
+    if game_real is None:
+        result["error"] = f"game/ under {project_path} leads outside the project or into .renforge; not scanned"
         return result
 
     # 1. Asset files on disk (relative to game/, posix-style).
