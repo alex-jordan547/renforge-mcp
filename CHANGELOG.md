@@ -34,8 +34,9 @@ versioning.
 - A `save` or `load` slot that is a path rather than a slot name (absolute,
   with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
   `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with
-  `SAVE_SLOT_INVALID` before the game is asked, in `renforge_saves` and
-  scenario steps, and by the bridge itself. Ren'Py joins the slot onto its
+  `SAVE_SLOT_INVALID` before the game is asked, by `renforge_saves` and by
+  the bridge itself; a scenario `save` or `load` step fails with the same
+  message before the request. Ren'Py joins the slot onto its
   save folder, so such a slot read or wrote any folder, the player's own
   saves included.
 - `renforge_generate_translations`, `renforge_translation_stats` and

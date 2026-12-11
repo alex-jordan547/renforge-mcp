@@ -42,6 +42,10 @@ def _open_regular_nofollow(path: Path) -> tuple[int, os.stat_result]:
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    # A file swapped for a FIFO after the lstat above would block the open
+    # until a writer appears; non-blocking, it returns and fstat refuses it.
+    # The flag changes nothing for a regular file.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(target), flags)
     try:
         opened = os.fstat(fd)
