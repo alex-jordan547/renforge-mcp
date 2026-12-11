@@ -732,6 +732,18 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             )
         return None
 
+    def _strategy_error(payload: dict[str, Any], field: str, allowed: frozenset[str], *, code: str):
+        """400 response when ``field`` is not one of the ``allowed`` strategies, else None."""
+        value = payload.get(field, "auto")
+        if not isinstance(value, str) or value.strip().casefold() not in allowed:
+            return error_response(
+                code=code,
+                error=f"{field} must be one of: {', '.join(sorted(allowed))}",
+                status_code=400,
+                details={field: value},
+            )
+        return None
+
     def _launch_option_error(payload: dict[str, Any]):
         """400 response for a malformed launch option shared by launch and warp, else None."""
         version = payload.get("version", "stable")
@@ -744,15 +756,12 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             )
         # Checked here, not first in the launch worker, so a typo does not
         # fetch the SDK before it fails.
-        for field, allowed in (("display", LAUNCHABLE_DISPLAY_STRATEGIES), ("audio", AUDIO_STRATEGIES)):
-            value = payload.get(field, "auto")
-            if not isinstance(value, str) or value.strip().casefold() not in allowed:
-                return error_response(
-                    code=f"launch_{field}_invalid",
-                    error=f"{field} must be one of: {', '.join(sorted(allowed))}",
-                    status_code=400,
-                    details={field: value},
-                )
+        for strategy_error in (
+            _strategy_error(payload, "display", LAUNCHABLE_DISPLAY_STRATEGIES, code="launch_display_invalid"),
+            _strategy_error(payload, "audio", AUDIO_STRATEGIES, code="launch_audio_invalid"),
+        ):
+            if strategy_error is not None:
+                return strategy_error
         cleanup_on_stop = payload.get("cleanup_on_stop", True)
         if not isinstance(cleanup_on_stop, bool):
             return error_response(
@@ -765,7 +774,7 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         if timeout is not None and not _finite_number(timeout):
             return error_response(
                 code="launch_timeout_invalid",
-                error="timeout must be a finite number",
+                error="timeout must be a number of seconds that fits in a float",
                 status_code=400,
                 details={"timeout": timeout},
             )
