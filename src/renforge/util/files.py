@@ -1046,6 +1046,19 @@ def scan_target(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -
     return real
 
 
+def link_refused(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> bool:
+    """Whether *path* is a link that :func:`scan_target` refuses.
+
+    Unlike :func:`scan_target`, which fails closed, an entry whose link
+    state cannot be read raises that ``OSError``: it is not known to be a
+    link, so a caller that must not miss a script reports the error
+    instead of skipping it.
+    """
+    if not is_link(Path(path)):
+        return False
+    return scan_target(path, tree, suffix=suffix) is None
+
+
 def scan_stat(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> os.stat_result | None:
     """The ``stat`` of what a scan of *tree* reads for *path* (see :func:`scan_target`), or None.
 

@@ -833,3 +833,32 @@ def test_walk_project_walks_real_folders_whose_names_differ_only_by_case(tmp_pat
     _link_folder(game / "alias", game / "scenes")
     walked = sorted(Path(folder).name for folder, _dirs, _names in files.walk_project(game, game))
     assert walked == ["Scenes", "game", "scenes"]
+
+
+def test_find_references_fails_when_a_script_cannot_be_inspected(tmp_path: Path, monkeypatch) -> None:
+    """An lstat error is not a link the rule refuses: the search fails rather than report ``unused: true``."""
+    game = _game(tmp_path / "project")
+    (game / "defs.rpy").write_text("define lonely = 1\n", encoding="utf-8")
+    uses = game / "uses.rpy"
+    uses.write_text("label x:\n    $ y = lonely\n", encoding="utf-8")
+    real_lstat = files._lstat
+
+    def failing_lstat(path):
+        if Path(path).name == "uses.rpy":
+            raise PermissionError(13, "access denied", str(path))
+        return real_lstat(path)
+
+    monkeypatch.setattr(files, "_lstat", failing_lstat)
+    with pytest.raises(OSError):
+        find_references(game.parent, "lonely")
+
+
+@needs_symlinks
+def test_find_references_still_skips_a_link_the_rule_refuses(tmp_path: Path) -> None:
+    game = _game(tmp_path / "project")
+    (game / "defs.rpy").write_text("define lonely = 1\n", encoding="utf-8")
+    outside = _outside_tree(tmp_path / "outside")
+    (game / "out.rpy").symlink_to(outside / "other.rpy")
+    (game / "dangling.rpy").symlink_to(game / "nope.rpy")
+    result = find_references(game.parent, "lonely")
+    assert result["unused"] is True
