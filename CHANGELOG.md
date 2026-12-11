@@ -11,6 +11,11 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
+  with no colon after the line number) and reports their file and line.
+  Previously such a line was dropped, unless its text happened to contain
+  "error", "warning" or "info", in which case it was reported with no file and
+  line 0.
 - Project scans no longer follow links out of an untrusted game folder.
   A scan follows a symlink or junction under `game/` only when its target
   resolves inside `game/` and, for a file, its name ends in `.rpy`; every
