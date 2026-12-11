@@ -104,6 +104,7 @@
     "story_map_root_missing": "Story map root missing",
     "timeline_limit_invalid": "Timeline limit invalid",
     "translation_language_missing": "Translation language missing",
+    "translation_language_invalid": "Translation language is not a language name",
     "warp_target_invalid": "Invalid warp target",
     "warp_target_missing": "Warp target missing",
     "warp_target_unknown": "Warp target unknown",

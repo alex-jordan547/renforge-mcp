@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from renforge import translation
 from renforge.project import RenpyProject
 from renforge.translation import _COUNT_RE, list_languages, list_translation_strings
@@ -157,3 +159,35 @@ translate french strings:
         ("string_1", "Start", "Démarrer"),
         ("string_2", "Quit", "Quitter"),
     ]
+
+
+@pytest.mark.parametrize("language", ["../../elsewhere", "fr/../..", "", "french spanish", None, 3])
+@pytest.mark.parametrize(
+    "call",
+    [translation.generate_translations, translation.translation_stats, translation.export_dialogue],
+    ids=["generate", "stats", "export"],
+)
+def test_renpy_commands_refuse_a_language_that_is_not_a_name(tmp_path: Path, monkeypatch, call, language) -> None:
+    """Ren'Py joins the language into game/tl/<language>/ unchecked, so '..' would write outside it."""
+
+    def no_run(*args, **kwargs):
+        raise AssertionError("Ren'Py must not run for an invalid language")
+
+    monkeypatch.setattr(translation, "run_command", no_run)
+
+    result = call(_FakeSdk(), _project(tmp_path), language)
+
+    assert result["ok"] is False
+    assert result["code"] == "LANGUAGE_INVALID"
+    assert "files_touched" not in result
+
+
+def test_list_translation_strings_refuses_a_language_that_is_not_a_name(tmp_path: Path) -> None:
+    # A folder whose name is not a language, holding blocks that name it.
+    for name in ("french", "fr.old"):
+        (tmp_path / "game" / "tl" / name).mkdir(parents=True)
+        (tmp_path / "game" / "tl" / name / "x.rpy").write_text(
+            f'translate {name} strings:\n    old "a"\n    new "b"\n', encoding="utf-8"
+        )
+    assert list_translation_strings(tmp_path, "fr.old") == []
+    assert list_translation_strings(tmp_path, "french") != []

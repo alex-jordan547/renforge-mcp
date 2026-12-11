@@ -126,6 +126,20 @@ def test_ui_translation_stats_requires_language(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("route", ["/api/translation-strings", "/api/translation-stats"])
+def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path, monkeypatch, route: str) -> None:
+    import renforge.ui.server as server
+
+    monkeypatch.setattr(
+        server.project_ops, "translation_stats", lambda *_a, **_k: pytest.fail("Ren'Py must not run")
+    )
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+    response = client.get(route, params={"token": "token", "language": "../.."})
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "translation_language_invalid"
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 def test_api_file_is_restricted_to_game_directory(tmp_path: Path) -> None:
     project = _project_root(tmp_path)
     app = create_ui_app(project, ui_token="token")
