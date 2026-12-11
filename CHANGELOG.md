@@ -19,7 +19,11 @@ versioning.
   `renforge_find_references`, `renforge_languages`, the save-folder lookup
   behind `list_user` and `import`, and the dashboard's script list, story
   map, file view and translation strings. `renforge_find_references`
-  returned whole lines of the file a linked `.rpy` pointed to. The
+  returned whole lines of the file a linked `.rpy` pointed to. A link from
+  `game/` to a script elsewhere in the project, such as a shared folder, is
+  no longer read either, so its labels show as unresolved targets; the file
+  view no longer serves an in-`game/` link to a file that is not a script.
+  Dangling and looping links are left out of the scan results. The
   junction check is RenForge's own: `os.walk` and pathlib may enter a
   junction, depending on the Python version. On Windows, only
   name-surrogate reparse points (symlinks, junctions and the like) count
