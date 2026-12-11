@@ -771,3 +771,17 @@ def test_scan_project_counts_lines_as_readlines_does(tmp_path: Path) -> None:
     (game / "script.rpy").write_bytes(b"label start:\r\n    \"a\x0cb\"\r    \"c\xe2\x80\xa8d\"\n    return\n")
     assert scan_project(str(game.parent))["files"][0]["line_count"] == 4
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that root bypasses")
+def test_find_references_fails_rather_than_skip_an_unreadable_script(tmp_path: Path) -> None:
+    """Only a link the rule refuses is skipped; an unreadable script must not yield ``unused: true``."""
+    game = _game(tmp_path / "project")
+    (game / "defs.rpy").write_text("define lonely = 1\n", encoding="utf-8")
+    locked = game / "uses.rpy"
+    locked.write_text("label x:\n    $ y = lonely\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        with pytest.raises(OSError):
+            find_references(game.parent, "lonely")
+    finally:
+        locked.chmod(0o600)
+

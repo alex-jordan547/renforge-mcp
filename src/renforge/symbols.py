@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .util.files import game_scan_root, read_project_text, walk_project
+from .util.files import game_scan_root, read_project_text, scan_target, walk_project
 
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -155,7 +155,11 @@ def find_references(
                 # Refuses a link that leads out of game/ or to a non-script: its lines would be returned.
                 lines = read_project_text(path, game_real, errors="replace").splitlines()
             except OSError:
-                continue
+                # A link the rule refuses is left out; any other unreadable
+                # script fails the search, which would otherwise miss its uses.
+                if scan_target(path, game_real) is None:
+                    continue
+                raise
             for line_number, line in enumerate(lines, start=1):
                 code, semantic_code, triple_quote = _mask_non_code(line, triple_quote)
                 definition_column = _definition_column(code, symbol)
