@@ -11,6 +11,10 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
+  with no colon after the line number). Previously none were parsed, so lint
+  reported no diagnostics on Ren'Py 8.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
