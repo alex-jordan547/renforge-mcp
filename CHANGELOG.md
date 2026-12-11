@@ -11,6 +11,11 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
+  with no colon after the line number) and reports their file and line.
+  Previously such a line was dropped, unless its text happened to contain
+  "error", "warning" or "info", in which case it was reported with no file and
+  line 0.
 - Saving a game with the bridge injected no longer fails with "cannot pickle
   '_thread.lock' object".
 - A game whose store shadows a builtin or one of the bridge's imports (such as
