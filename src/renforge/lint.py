@@ -35,6 +35,11 @@ def parse_lint_output(text: str) -> List[Dict[str, Any]]:
             r"^\s*(?P<file>[^:\n]+):(?P<line>\d+):\s*(?P<message>.*?)\s*$",
             re.IGNORECASE,
         ),
+        # Same form with an explicit severity: "game/script.rpy:12 error: message".
+        re.compile(
+            r"^\s*(?P<file>[^:\n]+\.rpym?):(?P<line>\d+)\s+(?P<severity>warning|error|info|critical)\s*:\s*(?P<message>.*?)\s*$",
+            re.IGNORECASE,
+        ),
         # Ren'Py 8 lint: "game/script.rpy:12 The jump is to nonexistent label 'x'."
         re.compile(
             r"^\s*(?P<file>[^:\n]+\.rpym?):(?P<line>\d+)\s+(?P<message>\S.*?)\s*$",

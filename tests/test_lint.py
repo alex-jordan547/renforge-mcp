@@ -43,6 +43,18 @@ def test_parse_lint_output_reads_renpy_8_lines() -> None:
     ]
 
 
+def test_parse_lint_output_keeps_an_explicit_severity_on_renpy_8_lines() -> None:
+    output = "game/demo/main.rpy:12 error: The call is to nonexistent label 'nowhere'."
+    assert parse_lint_output(output) == [
+        {
+            "file": "game/demo/main.rpy",
+            "line": 12,
+            "severity": "error",
+            "message": "The call is to nonexistent label 'nowhere'.",
+        },
+    ]
+
+
 def test_parse_lint_output_unknown_lines_are_ignored() -> None:
     output = "\n".join(
         [
