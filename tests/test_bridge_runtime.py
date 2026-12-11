@@ -3098,6 +3098,38 @@ def test_load_slot_missing_name_returns_clean_error(running_bridge):
     }
 
 
+_PATH_SLOTS = ["../escape", "..", ".", " .. ", "sub/slot", "sub\\slot", "/abs/slot", "C:slot", "C:\\slot",
+               "nul\x00slot",
+               # A colon is Windows stream syntax: "page:stream" writes a stream of "page".
+               "page:stream", "1-1:$DATA"]
+
+
+@pytest.mark.parametrize("command", ["save_slot", "load_slot"])
+def test_save_and_load_refuse_a_slot_that_is_a_path(running_bridge, command):
+    """Ren'Py joins the slot onto its save folder; the host refuses these first, and so does the bridge."""
+    calls: list[str] = []
+    running_bridge.renpy.can_save = lambda: True
+    running_bridge.renpy.save = lambda name, extra_info="": calls.append("save")
+    running_bridge.renpy.can_load = lambda name: calls.append("can_load") or True
+    running_bridge.renpy.load = lambda name: calls.append("load")
+
+    for slot in _PATH_SLOTS:
+        reply = running_bridge.client.request(command, {"slot": slot})
+        assert reply.get("ok") is False and reply.get("code") == "SAVE_SLOT_INVALID", (slot, reply)
+    assert calls == []
+
+
+def test_save_accepts_a_plain_slot_name(running_bridge):
+    saved: list[str] = []
+    running_bridge.renpy.can_save = lambda: True
+    running_bridge.renpy.save = lambda name, extra_info="": saved.append(name)
+
+    for slot in ("1-1", "quick-1", "branch.a", "a..b"):
+        reply = running_bridge.client.request("save_slot", {"slot": slot})
+        assert reply.get("ok") is True, (slot, reply)
+    assert saved == ["1-1", "quick-1", "branch.a", "a..b"]
+
+
 def test_load_slot_acknowledges_before_scheduling_control_flow(running_bridge):
     scheduled = []
     calls = {}

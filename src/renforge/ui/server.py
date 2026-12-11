@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import stat
 from contextlib import asynccontextmanager
 import json
 import string
@@ -25,8 +26,10 @@ from ..bridge.launcher import normalize_language
 from ..launch_env import LaunchError
 from ..tools import live
 from ..tools import project_ops
+from ..translation import invalid_language
 from ..lint import run_lint
 from ..save_isolation import STATE_MODE_TOKENS, launch_state_mode_error
+from ..util.files import game_scan_root, scan_stat, walk_project
 from .activity import read_recent_activity, tail_activity
 from .graph import build_story_map, resolve_game_file_path, resolve_warp_target
 from .errors import error_response
@@ -204,15 +207,23 @@ def _browse_project_directories(project_root: Path, root_id: str | None, raw_pat
     }
 
 
+def _is_scanned_script(path: Path, game_real: Path) -> bool:
+    stats = scan_stat(path, game_real)
+    return stats is not None and stat.S_ISREG(stats.st_mode)
+
+
 def _list_script_files(project_root: Path) -> dict[str, Any]:
     game_root = project_root / "game"
-    if not game_root.is_dir():
+    # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
+    game_real = game_scan_root(game_root, project_root)
+    if not game_root.is_dir() or game_real is None:
         return {"ok": True, "files": []}
     try:
         files = sorted(
-            "game/" + path.relative_to(game_root).as_posix()
-            for path in game_root.rglob("*.rpy")
-            if path.is_file()
+            "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
+            for folder, _dirs, names in walk_project(game_root, game_real)
+            for name in names
+            if name.endswith(".rpy") and _is_scanned_script(Path(folder) / name, game_real)
         )
     except OSError:
         return {"ok": False, "error": "could not list project scripts", "files": []}
@@ -543,30 +554,41 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             return _unauthorized(request)
         return JSONResponse(project_ops.languages(str(runtime.root)))
 
-    async def translation_stats(request: Request):
-        if not await _check_token(request):
-            return _unauthorized(request)
-        language = request.query_params.get("language")
+    def _translation_language(request: Request) -> tuple[str, JSONResponse | None]:
+        """Read the ``language`` query parameter, or a 400 when it is missing or not a name."""
+        language = request.query_params.get("language") or ""
         if not language:
-            return error_response(
+            return language, error_response(
                 code="translation_language_missing",
                 error="language is required",
                 status_code=400,
                 details={"parameter": "language"},
             )
+        refused = invalid_language(language)
+        if refused:
+            # It names a folder under game/tl; "/" or ".." would leave it.
+            return language, error_response(
+                code="translation_language_invalid",
+                error=refused["error"],
+                status_code=400,
+                details={"language": language},
+            )
+        return language, None
+
+    async def translation_stats(request: Request):
+        if not await _check_token(request):
+            return _unauthorized(request)
+        language, refused = _translation_language(request)
+        if refused is not None:
+            return refused
         return JSONResponse(project_ops.translation_stats(str(runtime.root), language))
 
     async def translation_strings(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
-        language = request.query_params.get("language")
-        if not language:
-            return error_response(
-                code="translation_language_missing",
-                error="language is required",
-                status_code=400,
-                details={"parameter": "language"},
-            )
+        language, refused = _translation_language(request)
+        if refused is not None:
+            return refused
         from ..translation import list_translation_strings
         return JSONResponse({"ok": True, "strings": list_translation_strings(runtime.root, language)})
 

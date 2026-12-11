@@ -1054,6 +1054,33 @@ def test_saves_tool_validates_action_and_required_slot(tmp_path) -> None:
     }
 
 
+# Windows stream syntax ("page:stream") writes a stream of the file "page", not a save file.
+_PATH_SLOTS = [
+    "/home/player/.renpy/a-game/1-1", "../../player/1-1", "sub/1-1", "sub\\1-1", "C:1-1",
+    "\\\\server\\share\\1-1", ".", "..", " .. ", "1-1\x00", "page:stream", "1-1:$DATA",
+]
+
+
+@pytest.mark.parametrize("action", ["save", "load"])
+def test_save_and_load_refuse_a_slot_that_is_a_path(tmp_path, monkeypatch, action) -> None:
+    """Ren'Py joins the slot onto its save folder, so a path slot would reach any folder, the player's included."""
+    from renforge.tools import live
+
+    asked = []
+    monkeypatch.setattr(live, "_with_client", lambda _path, _fn: asked.append(_path) or {"ok": True})
+
+    for slot in _PATH_SLOTS:
+        result = live.saves(str(tmp_path), action, slot=slot)
+        assert result["ok"] is False and result["code"] == "SAVE_SLOT_INVALID", (slot, result)
+    assert asked == []
+    # run_scenario's save and load steps go through the same check.
+    scenario = live.run_scenario(str(tmp_path), [{action: "../escape"}], capture_on_failure=False)
+    assert scenario["ok"] is False and "not a path" in scenario["steps"][0]["error"], scenario
+    assert asked == []
+    for slot in ("1-1", "quick-1", "auto-10", "_reload-1", "branch.a", "a..b"):
+        assert live.saves(str(tmp_path), action, slot=slot) == {"ok": True}, slot
+
+
 def test_saves_tool_dispatches_load_and_list_actions(tmp_path, monkeypatch) -> None:
     pytest.importorskip("fastmcp", reason="fastmcp not installed")
     from fastmcp import Client

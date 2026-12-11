@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List
+
+from .util.files import game_scan_root, read_project_lines, scan_target, walk_project
 
 
 LABEL_RE = re.compile(
@@ -78,10 +81,12 @@ def scan_project(project_path: str) -> Dict[str, Any]:
         return result
 
     game_root = os.path.join(project_root, "game")
-    if not os.path.isdir(game_root):
+    # A game/ link that leads out of the project, or to RenForge's state, would scan another tree.
+    game_real = game_scan_root(Path(game_root), Path(project_root))
+    if not os.path.isdir(game_root) or game_real is None:
         return result
 
-    for root, _dirs, filenames in os.walk(game_root):
+    for root, _dirs, filenames in walk_project(game_root, game_real):
         for fname in sorted(filenames):
             if not fname.endswith(".rpy"):
                 continue
@@ -90,10 +95,13 @@ def scan_project(project_path: str) -> Dict[str, Any]:
             rel_file = _relative_path(project_root, file_path)
 
             try:
-                with open(file_path, "r", encoding="utf-8", errors="replace") as fp:
-                    lines = fp.readlines()
+                # Refuses a link that leads out of game/ or to a non-script.
+                lines = read_project_lines(Path(file_path), game_real, errors="replace")
             except Exception:
-                result["files"].append({"file": rel_file, "line_count": 0})
+                # A link that is refused, dangling or a loop is left out; any
+                # other unreadable file is listed empty.
+                if scan_target(Path(file_path), game_real) is not None:
+                    result["files"].append({"file": rel_file, "line_count": 0})
                 continue
 
             result["files"].append({"file": rel_file, "line_count": len(lines)})

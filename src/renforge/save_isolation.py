@@ -30,11 +30,14 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
 
 from .util.files import (
+    SCRIPT_SUFFIX,
+    game_scan_root,
     list_directory_nofollow,
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     replace_file_at_nofollow,
     scan_directory_nofollow,
+    scan_target,
 )
 
 EXISTING_TOKENS: frozenset[str] = frozenset({"existing", "default"})
@@ -516,6 +519,15 @@ def host_renpy_root(*, home: Path | None = None) -> Path:
     return host_home / ".renpy"
 
 
+def _entry_identity(path: Path) -> tuple[int, int] | None:
+    """The folder entry *path* itself, as ``(st_dev, st_ino)``, or None when it is missing."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def parse_save_directory(project_root: str | Path) -> str | None:
     """Return ``config.save_directory`` from ``game/*.rpy``, if defined.
 
@@ -524,20 +536,39 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     game folder is the game's own, so a FIFO swapped in or a huge sparse file
     must not hang or exhaust an observational listing.
     """
-    game_dir = Path(project_root) / "game"
-    if not game_dir.is_dir():
+    root = Path(project_root)
+    game_dir = root / "game"
+    # A game/ that links out of the project or to RenForge's state, or a
+    # script that links out of game/, is not read, as in the project scans.
+    game_real = game_scan_root(game_dir, root)
+    if not game_dir.is_dir() or game_real is None:
         return None
-    candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
+    # Only names ending in lower-case .rpy, the scripts Ren'Py loads: glob
+    # matches *.rpy case-insensitively on Windows, as does a literal
+    # options.rpy. The script the literal options.rpy names is read first:
+    # on a case-insensitive volume that is Options.rpy too, never OPTIONS.RPY.
+    scripts = sorted(path for path in game_dir.glob("*.rpy") if path.name.endswith(SCRIPT_SUFFIX))
+    options = _entry_identity(game_dir / "options.rpy")
+    candidates = sorted(
+        scripts,
+        key=lambda path: not (
+            options is not None and path.name.casefold() == "options.rpy" and _entry_identity(path) == options
+        ),
+    )
     seen: set[Path] = set()
     for path in candidates:
-        try:
-            resolved = path.resolve()
-        except (OSError, RuntimeError, ValueError):
+        # The path checked is the path read: a script in the resolved game/
+        # (which may itself be a link inside the project), or the resolved
+        # target of a link to one. The reader refuses a linked folder on the
+        # way, so it is given the real path.
+        target = scan_target(path, game_real)
+        if target is None:
             continue
-        if resolved in seen:
+        real = target if target != path else game_real / path.name
+        if real in seen:
             continue
-        seen.add(resolved)
-        text = _read_script_bounded(resolved)
+        seen.add(real)
+        text = _read_script_bounded(real)
         if text is None:
             continue
         match = SAVE_DIRECTORY_RE.search(text)
@@ -638,6 +669,25 @@ def selector_error(*, slot: Any = None, slots: Any = None, pattern: Any = None) 
         if len(value) > SELECTOR_MAX_CHARS:
             return "slot names must be at most %d characters" % SELECTOR_MAX_CHARS
     return _slot_pattern_error(pattern)
+
+
+def slot_name_error(slot: str) -> str | None:
+    """Why *slot* cannot name a save slot in the running game's save folder, or None.
+
+    Ren'Py builds a save file's path as ``os.path.join(directory, slot +
+    suffix)``, so a slot that is a path (absolute, with a drive, with either
+    separator or NUL, or ``.``/``..``) would read or write a file outside the
+    game's save folder, the player's own saves included. Such a slot is
+    refused on every OS, whatever separators the host uses. A colon is
+    refused too: on Windows ``page:name`` is stream syntax, writing a stream
+    of the file ``page`` rather than a save file. The bridge's
+    ``_renforge_slot_name_error`` keeps the same rule.
+    """
+    # Both separators on every OS (os.sep and os.altsep are among them) and a
+    # colon. Every Windows drive ("C:", "\\\\server\\share") has one of them.
+    if any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}:
+        return "slot must be a save slot name such as 1-1 or quick-1, not a path"
+    return None
 
 
 def _slot_pattern_error(pattern: Any) -> str | None:

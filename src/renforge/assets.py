@@ -9,10 +9,12 @@ stays the source of truth via ``lint``.
 
 from __future__ import annotations
 
-import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
+
+from .util.files import game_scan_root, read_project_text, scan_stat, walk_project
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tga", ".bmp"}
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".mp2", ".wma"}
@@ -30,8 +32,8 @@ def _game_dir(project_path: str | Path) -> Path:
     return Path(project_path).expanduser().resolve() / "game"
 
 
-def _iter_rpy(game: Path):
-    for root, _dirs, files in os.walk(game):
+def _iter_rpy(game: Path, game_real: Path):
+    for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             if name.endswith(".rpy"):
                 yield Path(root) / name
@@ -55,17 +57,26 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
         "missing_files": [],
         "undefined_images": [],
     }
+    # A game/ link that leads out of the project, or to RenForge's state, would scan another tree.
+    game_real = game_scan_root(game, game.parent)
     if not game.is_dir():
         result["error"] = f"no game/ directory under {project_path}"
+        return result
+    if game_real is None:
+        result["error"] = f"game/ under {project_path} leads outside the project or into .renforge; not scanned"
         return result
 
     # 1. Asset files on disk (relative to game/, posix-style).
     disk_files: list[str] = []
-    for root, _dirs, files in os.walk(game):
+    for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:
-                rel = (Path(root) / name).relative_to(game).as_posix()
-                disk_files.append(rel)
+                path = Path(root) / name
+                # A link counts only as the scans follow it: to a file inside game/.
+                stats = scan_stat(path, game_real, suffix=None)
+                if stats is None or not stat.S_ISREG(stats.st_mode):
+                    continue
+                disk_files.append(path.relative_to(game).as_posix())
     disk_files.sort()
     result["asset_files"] = disk_files
 
@@ -73,9 +84,10 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     quoted: set[str] = set()
     defined_images: set[str] = set()
     shown_images: set[str] = set()
-    for rpy in _iter_rpy(game):
+    for rpy in _iter_rpy(game, game_real):
         try:
-            text = rpy.read_text(encoding="utf-8", errors="replace")
+            # Refuses a link that leads out of game/ or to a non-script.
+            text = read_project_text(rpy, game_real, errors="replace")
         except OSError:
             continue
         for line in text.splitlines():

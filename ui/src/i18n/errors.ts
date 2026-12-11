@@ -104,6 +104,8 @@ export function translateDashboardApiError(payload: DashboardApiError, messageKe
       return i18next.t("errors.timeline_limit_invalid");
     case "translation_language_missing":
       return i18next.t("errors.translation_language_missing");
+    case "translation_language_invalid":
+      return i18next.t("errors.translation_language_invalid");
     case "warp_target_invalid":
       return i18next.t("errors.warp_target_invalid");
     case "warp_target_missing":

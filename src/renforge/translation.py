@@ -14,6 +14,7 @@ from typing import Any
 
 from .project import RenpyProject
 from .sdk import RenpySdk
+from .util.files import game_scan_root, read_project_text, resolves_inside, scan_target, walk_project
 from .util.subprocess import run_command
 
 _TL_DIR = "tl"
@@ -50,17 +51,50 @@ def _quoted_text(line: str) -> str | None:
 
 
 def list_languages(project_path: str | Path) -> list[str]:
-    """Return the translation languages present under ``game/tl/``."""
-    tl = Path(project_path).expanduser().resolve() / "game" / _TL_DIR
-    if not tl.is_dir():
+    """Return the translation languages present under ``game/tl/``.
+
+    Only folders named as a language the translation tools accept
+    (:func:`invalid_language`) are listed.
+    """
+    root = Path(project_path).expanduser().resolve()
+    game = root / "game"
+    tl = game / _TL_DIR
+    # A link that leads out of the project (or to RenForge's state), or out of game/, would list another tree.
+    game_real = game_scan_root(game, root)
+    if not tl.is_dir() or game_real is None or not resolves_inside(tl, game):
         return []
     return sorted(
-        d.name for d in tl.iterdir() if d.is_dir() and d.name not in _RESERVED
+        d.name
+        for d in tl.iterdir()
+        if d.name not in _RESERVED
+        and invalid_language(d.name) is None
+        and scan_target(d, game_real, suffix=None) is not None
+        and d.is_dir()
     )
+
+
+def invalid_language(language: Any) -> dict[str, Any] | None:
+    """Return an ``ok: false`` payload if ``language`` is not a Ren'Py language name, else None.
+
+    A language name is a Python identifier (``french``; ``None`` means the
+    untranslated game). Ren'Py joins it into ``game/tl/<language>/`` unchecked
+    and writes there, so a ``/`` or ``..`` would leave the folder.
+    """
+    if isinstance(language, str) and language.isidentifier():
+        return None
+    return {
+        "ok": False,
+        "code": "LANGUAGE_INVALID",
+        "language": language,
+        "error": "language must be a Ren'Py language name (an identifier such as french)",
+    }
 
 
 def generate_translations(sdk: RenpySdk, project: RenpyProject, language: str, *, timeout: int = 180) -> dict[str, Any]:
     """Generate/update translation files for ``language`` (writes game/tl/<language>/)."""
+    refused = invalid_language(language)
+    if refused:
+        return refused
     command = project.renpy_command(sdk, ("translate", language))
     result = run_command(command, timeout=timeout)
     ok = result.returncode == 0
@@ -78,6 +112,9 @@ def generate_translations(sdk: RenpySdk, project: RenpyProject, language: str, *
 
 def translation_stats(sdk: RenpySdk, project: RenpyProject, language: str, *, timeout: int = 180) -> dict[str, Any]:
     """Report missing dialogue/string counts for ``language`` (no files written)."""
+    refused = invalid_language(language)
+    if refused:
+        return refused
     command = project.renpy_command(sdk, ("translate", language, "--count"))
     result = run_command(command, timeout=timeout)
     match = _COUNT_RE.search(result.stdout) or _COUNT_RE.search(result.stderr)
@@ -97,6 +134,9 @@ def translation_stats(sdk: RenpySdk, project: RenpyProject, language: str, *, ti
 
 def export_dialogue(sdk: RenpySdk, project: RenpyProject, language: str = "None", *, timeout: int = 180) -> dict[str, Any]:
     """Export the game's dialogue as plain text."""
+    refused = invalid_language(language)
+    if refused:
+        return refused
     command = project.renpy_command(sdk, ("dialogue", language, "--text"))
     result = run_command(command, timeout=timeout)
     ok = result.returncode == 0
@@ -115,8 +155,14 @@ def export_dialogue(sdk: RenpySdk, project: RenpyProject, language: str = "None"
 
 def list_translation_strings(project_path: str | Path, language: str) -> list[dict[str, Any]]:
     """Parse real translation blocks (dialogue & strings) from game/tl/<language>/*.rpy."""
-    tl_dir = Path(project_path).expanduser().resolve() / "game" / "tl" / language
-    if not tl_dir.is_dir():
+    if invalid_language(language):
+        return []
+    root = Path(project_path).expanduser().resolve()
+    game = root / "game"
+    tl_dir = game / "tl" / language
+    # A link that leads out of the project (or to RenForge's state), or out of game/, would read another tree.
+    game_real = game_scan_root(game, root)
+    if not tl_dir.is_dir() or game_real is None or not resolves_inside(tl_dir, game):
         return []
 
     strings = []
@@ -137,9 +183,11 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     )
     
     # scan for any .rpy files under the language directory
-    for rpy_file in sorted(tl_dir.glob("**/*.rpy")):
+    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_project(tl_dir, game_real) for name in names)
+    for rpy_file in sorted(path for path in rpy_files if path.name.endswith(".rpy")):
         try:
-            content = rpy_file.read_text(encoding="utf-8")
+            # Refuses a link that leads out of game/ or to a non-script.
+            content = read_project_text(rpy_file, game_real)
         except Exception:
             continue
             
@@ -212,4 +260,4 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     return strings
 
 
-__all__ = ["list_languages", "generate_translations", "translation_stats", "export_dialogue", "list_translation_strings"]
+__all__ = ["invalid_language", "list_languages", "generate_translations", "translation_stats", "export_dialogue", "list_translation_strings"]

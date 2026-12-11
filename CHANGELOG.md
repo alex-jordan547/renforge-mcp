@@ -16,6 +16,51 @@ versioning.
   Previously such a line was dropped, unless its text happened to contain
   "error", "warning" or "info", in which case it was reported with no file and
   line 0.
+- Project scans no longer follow links out of an untrusted game folder.
+  A scan follows a symlink or junction under `game/` only when its target
+  resolves inside `game/` and, for a file, its name ends in `.rpy`; every
+  other link, and a `game/` that resolves outside the project, to the
+  project folder itself or into its `.renforge` state, is skipped.
+  This holds for `renforge_scan_project`, `renforge_assets`,
+  `renforge_find_references`, `renforge_languages`, the save-folder lookup
+  behind `list_user` and `import`, and the dashboard's script list, story
+  map, file view and translation strings. `renforge_assets` reads no
+  asset, so it lists a linked asset under its link name when the link
+  leads to a file inside `game/`, whatever its name; it reports a refused
+  `game/` as not scanned rather than missing. `renforge_find_references`
+  returned whole lines of the file a linked `.rpy` pointed to. A link from
+  `game/` to a script elsewhere in the project, such as a shared folder, is
+  no longer read either, so its labels are not found and jumps to them
+  show as unresolved; the file view no longer serves an in-`game/` link
+  to a file that is not a script. Dangling and looping links are left out of the scan results,
+  and each folder is walked once (under its own path when it is also
+  reachable without a link), so links cannot multiply a scan's work. The
+  junction check is RenForge's own: `os.walk` and pathlib may enter a
+  junction, depending on the Python version. On Windows, only
+  name-surrogate reparse points (symlinks, junctions and the like) count
+  as links; others, such as OneDrive placeholder folders, are scanned as
+  ordinary folders. The scans also list only names ending in lower-case
+  `.rpy`, as Ren'Py loads them (pathlib's glob matched `Other.RPY` on
+  Windows).
+- The dashboard story map is rebuilt when `game/`, or a script link in it,
+  is pointed at other files of the same size and modification time; it
+  showed the previous scripts and labels.
+- A `save` or `load` slot that is a path rather than a slot name (absolute,
+  with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
+  `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with
+  `SAVE_SLOT_INVALID` before the game is asked, by `renforge_saves` and by
+  the bridge itself; a scenario `save` or `load` step fails with the same
+  message before the request. Ren'Py joins the slot onto its
+  save folder, so such a slot read or wrote any folder, the player's own
+  saves included.
+- `renforge_generate_translations`, `renforge_translation_stats` and
+  `renforge_export_dialogue` refuse a `language` that is not a Ren'Py
+  language name with `LANGUAGE_INVALID` before looking up an SDK or running
+  Ren'Py, which joins
+  it into `game/tl/<language>/` unchecked, so `../..` wrote translation
+  files outside the project. The dashboard's translation routes refuse it
+  with `translation_language_invalid`, and `renforge_languages` no longer
+  lists a `game/tl/` folder with such a name.
 
 ## [0.7.6] - 2026-11-18
 
