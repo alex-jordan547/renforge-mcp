@@ -2725,7 +2725,8 @@ def run_scenario(
             elif action == "advance":
                 # Schema: null, an integer >= 1, or {"count": integer >= 1}.
                 if isinstance(payload, dict):
-                    count = payload.get("count", 1)
+                    # A misspelt key would otherwise advance once, silently.
+                    count = payload.get("count", 1) if set(payload) <= {"count"} else None
                 else:
                     count = 1 if payload is None else payload
                 if isinstance(count, bool) or not isinstance(count, int) or count < 1:

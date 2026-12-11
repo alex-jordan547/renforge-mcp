@@ -32,7 +32,8 @@ versioning.
   literal name, changed
   nothing the game reads, and reported success. A scenario `set` step now
   fails when the write is refused, and an `advance` step fails on a count
-  outside its schema (`"3"`, `0`, `2.9`) instead of advancing once.
+  outside its schema (`"3"`, `0`, `2.9`) or an object with a key other
+  than `count` instead of advancing once.
 - A launch with `display="none"` is refused with `DISPLAY_UNAVAILABLE` also
   when a running game would be reused; before, only a fresh launch refused
   it, and reuse reported success. The dashboard refuses it up front with

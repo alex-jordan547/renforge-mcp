@@ -154,7 +154,7 @@ def test_run_scenario_advance_rejects_counts_outside_its_schema(monkeypatch, tmp
     advanced = []
     monkeypatch.setattr(live, "advance", lambda path: advanced.append(1) or {"ok": True})
     monkeypatch.setattr(live, "game_state", lambda path, **kwargs: {"ok": True})
-    for bad in ("3", 0, -4, 2.9, True, {"count": 0}, {"count": "2"}):
+    for bad in ("3", 0, -4, 2.9, True, {"count": 0}, {"count": "2"}, {"count": 2, "times": 5}, {"cuont": 2}):
         result = live.run_scenario(str(tmp_path), steps=[{"advance": bad}])
         assert result["failed"] == 1, bad
     assert advanced == []
