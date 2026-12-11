@@ -12,20 +12,21 @@ versioning.
 ### Fixed
 
 - Project scans no longer follow links out of an untrusted game folder.
-  `renforge_scan_project`, `renforge_assets`, `renforge_find_references`,
-  `renforge_languages`, the save-folder lookup behind `list_user` and
-  `import`, and the dashboard's script list, story map, file view and
-  translation strings skip a linked file or folder (a symlink, or on
-  Windows a directory junction) whose target lies outside the project, and
-  refuse a `game/` (or `game/tl/<language>/`) that links out of it. A link
-  that stays inside the project is still followed, as Ren'Py follows it.
-  `renforge_find_references` returned whole lines of the file a linked
-  `.rpy` pointed to. The junction check is RenForge's own: `os.walk` and
-  pathlib may enter a junction, depending on the Python version. Other
-  Windows reparse points, such as OneDrive placeholder folders, are
-  scanned as ordinary folders. The scans also list only names ending in
-  lower-case `.rpy`, as Ren'Py loads them (pathlib's glob matched
-  `Other.RPY` on Windows).
+  A scan follows a symlink or junction under `game/` only when its target
+  resolves inside `game/` and, for a file, its name ends in `.rpy`; every
+  other link, and a `game/` that resolves outside the project, is skipped.
+  This holds for `renforge_scan_project`, `renforge_assets`,
+  `renforge_find_references`, `renforge_languages`, the save-folder lookup
+  behind `list_user` and `import`, and the dashboard's script list, story
+  map, file view and translation strings. `renforge_find_references`
+  returned whole lines of the file a linked `.rpy` pointed to. The
+  junction check is RenForge's own: `os.walk` and pathlib may enter a
+  junction, depending on the Python version. On Windows, only
+  name-surrogate reparse points (symlinks, junctions and the like) count
+  as links; others, such as OneDrive placeholder folders, are scanned as
+  ordinary folders. The scans also list only names ending in lower-case
+  `.rpy`, as Ren'Py loads them (pathlib's glob matched `Other.RPY` on
+  Windows).
 - A `save` or `load` slot that is a path rather than a slot name (absolute,
   with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
   `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with
