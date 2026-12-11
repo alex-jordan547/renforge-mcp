@@ -14,7 +14,7 @@ from typing import Any
 
 from .project import RenpyProject
 from .sdk import RenpySdk
-from .util.files import read_project_text, resolves_inside, scan_target, walk_project
+from .util.files import game_scan_root, read_project_text, resolves_inside, scan_target, walk_project
 from .util.subprocess import run_command
 
 _TL_DIR = "tl"
@@ -55,10 +55,10 @@ def list_languages(project_path: str | Path) -> list[str]:
     root = Path(project_path).expanduser().resolve()
     game = root / "game"
     tl = game / _TL_DIR
-    # A link that leads out of the project, or out of game/, would list another tree.
-    if not tl.is_dir() or not resolves_inside(game, root) or not resolves_inside(tl, game):
+    # A link that leads out of the project (or to RenForge's state), or out of game/, would list another tree.
+    game_real = game_scan_root(game, root)
+    if not tl.is_dir() or game_real is None or not resolves_inside(tl, game):
         return []
-    game_real = game.resolve()
     return sorted(
         d.name
         for d in tl.iterdir()
@@ -153,10 +153,10 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     root = Path(project_path).expanduser().resolve()
     game = root / "game"
     tl_dir = game / "tl" / language
-    # A link that leads out of the project, or out of game/, would read another tree.
-    if not tl_dir.is_dir() or not resolves_inside(game, root) or not resolves_inside(tl_dir, game):
+    # A link that leads out of the project (or to RenForge's state), or out of game/, would read another tree.
+    game_real = game_scan_root(game, root)
+    if not tl_dir.is_dir() or game_real is None or not resolves_inside(tl_dir, game):
         return []
-    game_real = game.resolve()
 
     strings = []
     string_idx = 1

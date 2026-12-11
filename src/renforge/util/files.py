@@ -90,6 +90,29 @@ def resolves_inside(path: Path, root: Path) -> bool:
         return False
 
 
+# RenForge's own state in a project (project.RENFORGE_CACHE_DIR).
+PROJECT_STATE_DIR: str = ".renforge"
+
+
+def game_scan_root(game: Path, project_root: Path) -> Path | None:
+    """Where the project's ``game`` folder really is, or None when no scan may read it.
+
+    ``game`` can itself be a link. It is scanned only when it resolves to a
+    folder strictly inside *project_root* and outside RenForge's own state
+    folder: a ``game/`` that is the project root, or that lies in that
+    state, would make a scan or the dashboard file view read RenForge's
+    state as game files.
+    """
+    try:
+        root = Path(project_root).resolve()
+        real = Path(game).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if real == root or not real.is_relative_to(root) or real.is_relative_to(root / PROJECT_STATE_DIR):
+        return None
+    return real
+
+
 def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
     """Read a regular file as text, refusing symlinks.
 

@@ -19,7 +19,8 @@ versioning.
 - Project scans no longer follow links out of an untrusted game folder.
   A scan follows a symlink or junction under `game/` only when its target
   resolves inside `game/` and, for a file, its name ends in `.rpy`; every
-  other link, and a `game/` that resolves outside the project, is skipped.
+  other link, and a `game/` that resolves outside the project, to the
+  project folder itself or into its `.renforge` state, is skipped.
   This holds for `renforge_scan_project`, `renforge_assets`,
   `renforge_find_references`, `renforge_languages`, the save-folder lookup
   behind `list_user` and `import`, and the dashboard's script list, story

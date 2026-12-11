@@ -11,7 +11,7 @@ from ..navigation import resolve_warp_target
 from ..project import RenpyProject
 from ..sdk import get_or_install_sdk
 from ..scanner import scan_project
-from ..util.files import SCRIPT_SUFFIX, is_link, read_text_nofollow, resolves_inside, scan_stat, walk_project
+from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, scan_stat, walk_project
 
 
 _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -62,15 +62,17 @@ def resolve_game_file_path(
     candidate = Path(os.path.normpath(game_root / normalized))
     if not candidate.is_relative_to(game_root):
         return {"ok": False, "error": "path must be inside game/"}
+    # Nor through a game/ that is the project root or lies in RenForge's state.
+    game_real = game_scan_root(game_root, root)
+    if game_real is None:
+        return {"ok": False, "error": "path must be inside game/"}
     try:
-        game_real = game_root.resolve()
         target = candidate.resolve()
         leaf_is_link = is_link(candidate)
     except (OSError, RuntimeError) as exc:
         return {"ok": False, "error": f"invalid path: {type(exc).__name__}: {exc}"}
     if (
-        not game_real.is_relative_to(root)
-        or not target.is_relative_to(game_real)
+        not target.is_relative_to(game_real)
         or (leaf_is_link and not target.name.endswith(SCRIPT_SUFFIX))
     ):
         return {"ok": False, "error": "path must be inside game/"}
@@ -102,9 +104,9 @@ def resolve_game_file_path(
 def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
     game_root = project_root / "game"
     entries: list[tuple[str, int, int]] = []
-    # A game/ link that leads out of the project would list another tree.
-    if game_root.exists() and resolves_inside(game_root, project_root):
-        game_real = game_root.resolve()
+    # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
+    game_real = game_scan_root(game_root, project_root)
+    if game_root.exists() and game_real is not None:
         scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root, game_real) for name in names)
         for file_path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             stats = scan_stat(file_path, game_real)

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .util.files import read_project_text, resolves_inside, scan_target, walk_project
+from .util.files import game_scan_root, read_project_text, scan_target, walk_project
 
 
 LABEL_RE = re.compile(
@@ -82,10 +82,10 @@ def scan_project(project_path: str) -> Dict[str, Any]:
         return result
 
     game_root = os.path.join(project_root, "game")
-    if not os.path.isdir(game_root) or not resolves_inside(Path(game_root), Path(project_root)):
-        # A game/ link that leads out of the project would scan another tree.
+    # A game/ link that leads out of the project, or to RenForge's state, would scan another tree.
+    game_real = game_scan_root(Path(game_root), Path(project_root))
+    if not os.path.isdir(game_root) or game_real is None:
         return result
-    game_real = Path(game_root).resolve()
 
     for root, _dirs, filenames in walk_project(game_root, game_real):
         for fname in sorted(filenames):

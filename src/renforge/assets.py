@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .util.files import read_project_text, resolves_inside, walk_project
+from .util.files import game_scan_root, read_project_text, walk_project
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tga", ".bmp"}
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".mp2", ".wma"}
@@ -56,14 +56,14 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
         "missing_files": [],
         "undefined_images": [],
     }
-    # A game/ link that leads out of the project would scan another tree.
-    if not game.is_dir() or not resolves_inside(game, game.parent):
+    # A game/ link that leads out of the project, or to RenForge's state, would scan another tree.
+    game_real = game_scan_root(game, game.parent)
+    if not game.is_dir() or game_real is None:
         result["error"] = f"no game/ directory under {project_path}"
         return result
 
     # 1. Asset files on disk (relative to game/, posix-style).
     disk_files: list[str] = []
-    game_real = game.resolve()
     for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:

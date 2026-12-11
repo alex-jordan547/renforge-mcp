@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .util.files import read_project_text, resolves_inside, walk_project
+from .util.files import game_scan_root, read_project_text, walk_project
 
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -142,9 +142,9 @@ def find_references(
     root = Path(project_path).expanduser().resolve()
     game = root / "game"
     occurrences: list[dict[str, Any]] = []
-    # A game/ link that leads out of the project would search another tree.
-    if game.is_dir() and resolves_inside(game, root):
-        game_real = game.resolve()
+    # A game/ link that leads out of the project, or to RenForge's state, would search another tree.
+    game_real = game_scan_root(game, root)
+    if game.is_dir() and game_real is not None:
         scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game, game_real) for name in names)
         for path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             relative = path.relative_to(root).as_posix()

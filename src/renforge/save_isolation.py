@@ -30,11 +30,11 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
 
 from .util.files import (
+    game_scan_root,
     list_directory_nofollow,
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     replace_file_at_nofollow,
-    resolves_inside,
     scan_directory_nofollow,
     scan_target,
 )
@@ -528,13 +528,10 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     """
     root = Path(project_root)
     game_dir = root / "game"
-    # A game/ that links out of the project, or a script that links out of
-    # game/, is not read, as in the project scans.
-    if not game_dir.is_dir() or not resolves_inside(game_dir, root):
-        return None
-    try:
-        game_real = game_dir.resolve()
-    except (OSError, RuntimeError):
+    # A game/ that links out of the project or to RenForge's state, or a
+    # script that links out of game/, is not read, as in the project scans.
+    game_real = game_scan_root(game_dir, root)
+    if not game_dir.is_dir() or game_real is None:
         return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()

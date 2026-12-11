@@ -514,3 +514,35 @@ def test_the_dashboard_script_list_skips_an_unreadable_folder(named_project: Pat
         }
     finally:
         locked.chmod(0o700)
+
+
+# --- a game/ that is the project root or lies in RenForge's state -----------
+
+
+@pytest.mark.parametrize("target", ["", ".renforge", ".renforge/game"], ids=["root", "state", "in-state"])
+def test_a_game_folder_linked_to_the_project_root_or_renforge_state_is_refused(tmp_path: Path, target: str) -> None:
+    """Inside the project, but a scan or the file view would read RenForge's own state as game/ files."""
+    root = tmp_path / "project"
+    root.mkdir()
+    _outside_tree(root / ".renforge")
+    (root / ".renforge" / "options.rpy").write_text('define config.save_directory = "state-1"\n', encoding="utf-8")
+    (root / ".renforge" / "tl" / "french").mkdir(parents=True)
+    (root / ".renforge" / "tl" / "french" / "strings.rpy").write_text(
+        f'translate french strings:\n    old "{SECRET}"\n    new "{SECRET}"\n', encoding="utf-8"
+    )
+    real = root.joinpath(*Path(target).parts)
+    real.mkdir(parents=True, exist_ok=True)
+    (real / "notes.rpy").write_text(f"label leaked:\n    $ {SECRET} = 1\n", encoding="utf-8")
+    _link_folder(root / "game", real)
+    state_file = Path(".renforge" if target == "" else ".", "other.rpy").as_posix()
+
+    assert scan_project(str(root))["files"] == []
+    assert find_references(root, SECRET)["occurrences"] == []
+    assert "error" in analyze_assets(root)
+    assert list_languages(root) == []
+    assert list_translation_strings(root, "french") == []
+    assert _list_script_files(root)["files"] == []
+    assert _story_map_signature(root)[0] == ()
+    assert parse_save_directory(root) is None
+    for path in (state_file, "notes.rpy"):
+        assert resolve_game_file_path(root, f"game/{path}")["ok"] is False, path
