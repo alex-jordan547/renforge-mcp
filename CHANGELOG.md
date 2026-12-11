@@ -11,26 +11,32 @@ versioning.
 
 ### Fixed
 
-- Project scans no longer read through links in an untrusted game folder.
-  `renforge_scan_project`, `renforge_assets`, `renforge_find_references`, and
-  the dashboard's script list, story map and translation strings skip a
-  linked `.rpy` file, do not walk into a folder under `game/` that is a
-  symlink or a Windows directory junction, and refuse a `game/` (or
-  `game/tl/<language>/`) that links out of the project; a `game/` link that
-  stays inside the project is still scanned. `renforge_find_references`
-  returned whole lines of the file a linked `.rpy` pointed to. The scans
-  also list only names ending in lower-case `.rpy`, as Ren'Py loads them
-  (pathlib's glob matched `Other.RPY` on Windows).
+- Project scans no longer follow links out of an untrusted game folder.
+  `renforge_scan_project`, `renforge_assets`, `renforge_find_references`,
+  `renforge_languages`, the save-folder lookup behind `list_user` and
+  `import`, and the dashboard's script list, story map, file view and
+  translation strings skip a linked file or folder (a symlink, or on
+  Windows a directory junction) whose target lies outside the project, and
+  refuse a `game/` (or `game/tl/<language>/`) that links out of it. A link
+  that stays inside the project is still followed, as Ren'Py follows it.
+  `renforge_find_references` returned whole lines of the file a linked
+  `.rpy` pointed to. The junction check is RenForge's own: `os.walk` and
+  pathlib may enter a junction, depending on the Python version. Other
+  Windows reparse points, such as OneDrive placeholder folders, are
+  scanned as ordinary folders. The scans also list only names ending in
+  lower-case `.rpy`, as Ren'Py loads them (pathlib's glob matched
+  `Other.RPY` on Windows).
 - A `save` or `load` slot that is a path rather than a slot name (absolute,
-  with a drive, a `/` or `\` separator, a `:` (on Windows `page:name`
-  writes a stream of the file `page`), or `.`/`..`) is refused with
+  with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
+  `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with
   `SAVE_SLOT_INVALID` before the game is asked, in `renforge_saves` and
   scenario steps, and by the bridge itself. Ren'Py joins the slot onto its
   save folder, so such a slot read or wrote any folder, the player's own
   saves included.
 - `renforge_generate_translations`, `renforge_translation_stats` and
   `renforge_export_dialogue` refuse a `language` that is not a Ren'Py
-  language name with `LANGUAGE_INVALID` before running Ren'Py, which joins
+  language name with `LANGUAGE_INVALID` before looking up an SDK or running
+  Ren'Py, which joins
   it into `game/tl/<language>/` unchecked, so `../..` wrote translation
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`.
