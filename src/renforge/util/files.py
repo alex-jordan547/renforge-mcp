@@ -1122,21 +1122,26 @@ def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tu
         tree_real = top_real if tree is None else Path(tree).resolve()
     except (OSError, RuntimeError):
         return
-    walked: set[Path] = {top_real}
-    above_top: set[Path] = set()
-    _cover(top_real, tree_real, above_top)
+    # Folders by their real path as a string: Windows Path equality ignores
+    # case, and a case-sensitive folder there can hold Scenes and scenes.
+    # Both sides come from the file system's own names, so one folder is one key.
+    walked: set[str] = {os.fspath(top_real)}
+    covered: set[Path] = set()
+    _cover(top_real, tree_real, covered)
+    above_top = {os.fspath(folder) for folder in covered}
     # Linked folders, walked after the plain tree: (path, real folder).
     links: list[tuple[str, Path]] = []
     yield from _walk_folders(os.fspath(top), top_real, tree_real, walked, links)
     for path, real in links:  # grows while it is walked
-        if real in walked or real in above_top:
+        key = os.fspath(real)
+        if key in walked or key in above_top:
             continue
-        walked.add(real)
+        walked.add(key)
         yield from _walk_folders(path, real, tree_real, walked, links)
 
 
 def _walk_folders(
-    top: str, top_real: Path, tree: Path, walked: set[Path], links: list[tuple[str, Path]]
+    top: str, top_real: Path, tree: Path, walked: set[str], links: list[tuple[str, Path]]
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """:func:`os.walk` of *top* entering only folders not yet walked; a linked folder is queued on *links*."""
     real_of = {top: top_real}
@@ -1151,8 +1156,8 @@ def _walk_folders(
             real, linked = found
             if linked:
                 links.append((child, real))
-            elif real not in walked:
-                walked.add(real)
+            elif os.fspath(real) not in walked:
+                walked.add(os.fspath(real))
                 real_of[child] = real
                 kept.append(name)
         dirs[:] = kept

@@ -785,3 +785,21 @@ def test_find_references_fails_rather_than_skip_an_unreadable_script(tmp_path: P
     finally:
         locked.chmod(0o600)
 
+def test_walk_project_keeps_folders_whose_names_differ_only_by_case(tmp_path: Path, monkeypatch) -> None:
+    """Stand-in for a case-sensitive folder on Windows, where Path compares names ignoring case."""
+
+    class CaselessPath(type(Path())):
+        def __eq__(self, other):
+            return isinstance(other, Path) and str(self).casefold() == str(other).casefold()
+
+        def __hash__(self):
+            return hash(str(self).casefold())
+
+    game = _game(tmp_path / "project")
+    for name in ("Scenes", "scenes"):
+        (game / name).mkdir()
+        (game / name / f"{name}.rpy").write_text("label x:\n", encoding="utf-8")
+    _link_folder(game / "alias", game / "scenes")
+    monkeypatch.setattr(files, "Path", CaselessPath)
+    walked = sorted(Path(folder).name for folder, _dirs, _names in files.walk_project(game, game))
+    assert walked == ["Scenes", "game", "scenes"]
