@@ -761,6 +761,22 @@ def test_parse_save_directory_reads_no_link_that_leads_out_of_the_project(tmp_pa
     assert parse_save_directory(linked) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_parse_save_directory_reads_through_a_game_folder_linked_inside_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    real_game = project / "src_game"
+    (real_game / "lib").mkdir(parents=True)
+    (project / "game").symlink_to(real_game, target_is_directory=True)
+    (real_game / "options.rpy").write_text('define config.save_directory = "plain-1"\n', encoding="utf-8")
+    assert parse_save_directory(project) == "plain-1"
+
+    # A linked options.rpy, read through the linked game/.
+    (real_game / "options.rpy").unlink()
+    (real_game / "lib" / "settings.rpy").write_text('define config.save_directory = "linked-2"\n', encoding="utf-8")
+    (real_game / "options.rpy").symlink_to(real_game / "lib" / "settings.rpy")
+    assert parse_save_directory(project) == "linked-2"
+
+
 def test_parse_save_directory_does_not_join_lines(tmp_path):
     game = tmp_path / "game"
     game.mkdir()

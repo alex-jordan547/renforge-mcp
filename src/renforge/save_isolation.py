@@ -539,16 +539,18 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
-        # The path checked is the path read: a script inside game/, or the
-        # resolved target of a link to one.
+        # The path checked is the path read: a script in the resolved game/
+        # (which may itself be a link inside the project), or the resolved
+        # target of a link to one. The reader refuses a linked folder on the
+        # way, so it is given the real path.
         target = scan_target(path, game_real)
         if target is None:
             continue
-        key = target if target != path else game_real / path.name
-        if key in seen:
+        real = target if target != path else game_real / path.name
+        if real in seen:
             continue
-        seen.add(key)
-        text = _read_script_bounded(target)
+        seen.add(real)
+        text = _read_script_bounded(real)
         if text is None:
             continue
         match = SAVE_DIRECTORY_RE.search(text)
