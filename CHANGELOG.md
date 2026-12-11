@@ -11,11 +11,44 @@ versioning.
 
 ### Fixed
 
+- The dashboard returns its structured 400 for a rejected value nested
+  deeper than Python's recursion limit.
 - `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
   with no colon after the line number) and reports their file and line.
   Previously such a line was dropped, unless its text happened to contain
   "error", "warning" or "info", in which case it was reported with no file and
   line 0.
+- The dashboard answers malformed requests with a 400 naming the field
+  instead of acting on a coerced value: a boolean, non-numeric or
+  out-of-range launch `timeout` (a huge integer was a 500), an unknown
+  `display`/`audio` (a typo fetched the SDK before failing), a missing,
+  blank or whitespace-only `expr`, a set-var `name` that is not a Python
+  identifier or is a keyword, a screenshot size that is not a non-negative integer, a
+  choice `index` that is not a non-negative integer or a blank choice
+  `text` alone (which matched every choice; beside a valid `index` it is
+  ignored), and an unknown control action. `/api/warp` and
+  `/api/screenshot` no longer coerce their input: they refuse a `null`,
+  empty or non-string `version`/`display`/`audio`, a non-boolean
+  `cleanup_on_stop` (`"false"` became true), a numeric-string `timeout`,
+  and a `null`, string, float or boolean size, with the same checks as
+  `/api/live/launch`. A launch `timeout` of zero or less means the default
+  deadline, as for `renforge_launch`, and `{"warp": ""}` on
+  `/api/live/launch` no longer restarts the running game.
+- `renforge_set_var` refuses a name that is not a Python identifier or is
+  a keyword. The bridge stored `""`, a dotted name or `class` under that
+  literal name, changed nothing the game reads, and reported success. Its
+  schema and the scenario `set` step's declare the rule. A scenario `set`
+  step now fails when a write is refused, and writes nothing when any of
+  its names is refused; an `advance` step fails on a count outside its
+  schema (`"3"`, `0`, `2.9`) or an object with a key other than `count`
+  instead of advancing once.
+- A launch with `display="none"` is refused with `DISPLAY_UNAVAILABLE` also
+  when a running game would be reused; before, only a fresh launch refused
+  it, and reuse reported success. The dashboard refuses it up front with
+  `launch_display_invalid`.
+- Every error code the dashboard server returns has a dashboard message,
+  in English and Chinese: 11 existing codes showed the generic "Unexpected
+  error", and the 5 codes added above have messages too.
 
 ## [0.7.6] - 2026-11-18
 

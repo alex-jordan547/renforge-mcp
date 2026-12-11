@@ -612,6 +612,27 @@ def test_run_scenario_schema_rejects_payloads_runtime_rejects() -> None:
     assert not valid([{"capture": {"name": ".."}}])
 
 
+
+def test_variable_name_schemas_match_the_runtime_name_check() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+    from renforge.tools import live
+
+    tools = asyncio.run(create_app().list_tools())
+    schemas = {tool.name: tool.parameters for tool in tools}
+    set_var = Draft202012Validator(schemas["renforge_set_var"])
+    scenario = Draft202012Validator(schemas["renforge_run_scenario"])
+
+    # Exact on ASCII; any non-ASCII character is left to the runtime check,
+    # so the schema never refuses a name the game could hold.
+    for name in ("gold", "_x", "match", "type", "a1", "金币", "x\u00b7y", "", " ", "a.b", "1x", "a-b", "class", "None"):
+        accepted = set_var.is_valid({"project_path": "/tmp/game", "name": name, "value": 1})
+        if name.isascii() or live.is_variable_name(name):
+            assert accepted is live.is_variable_name(name), name
+        assert scenario.is_valid({"project_path": "/tmp/game", "steps": [{"set": {name: 1}}]}) is accepted, name
+    assert "keyword" in TOOL_DEFINITIONS["renforge_set_var"].parameters["name"]
+
 def test_get_var_description_does_not_promise_zero_user_code() -> None:
     description = TOOL_DEFINITIONS["renforge_get_var"].description.lower()
     assert "does not execute" not in description

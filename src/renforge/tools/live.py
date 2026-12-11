@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import inspect
+import keyword
 import math
 import os
 import threading
@@ -32,7 +33,7 @@ from ..bridge.launcher import (
 from ..captures import validate_capture_name, write_project_capture
 from ..effect_wait import expected_events_for_action
 from ..effect_wait import wait_for_effect as _wait_for_business_effect
-from ..launch_env import LaunchError
+from ..launch_env import LaunchError, display_none_error
 from ..project import RenpyProject
 from ..save_isolation import (
     apply_launch_isolation_defaults,
@@ -772,6 +773,11 @@ def launch_game(
             "message": state_error,
             "error": state_error,
         }
+    # A fresh launch refuses display='none' in resolve_display_strategy; a
+    # reused game must not report success for it either. Both use
+    # display_none_error, so the two replies cannot drift.
+    if isinstance(display, str) and display.strip().casefold() == "none":
+        return {**display_none_error().to_dict(), "ready": False}
 
     key = _key(project.root)
     existing = _SESSIONS.get(key)
@@ -2277,7 +2283,18 @@ def get_var(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: {"ok": True, "value": c.get_var(name)})
 
 
+def is_variable_name(name: Any) -> bool:
+    """True for a name game code can read as a store variable.
+
+    The bridge setattr()s any string on the store, so "a.b" or "class" would
+    be written under that literal name and change nothing the game reads.
+    """
+    return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+
+
 def set_var(project_path: str, name: str, value: Any) -> dict:
+    if not is_variable_name(name):
+        return {"ok": False, "error": "name must be a Python identifier that is not a keyword", "name": name}
     return _with_client(project_path, lambda c: c.set_var(name, value))
 
 
@@ -2653,8 +2670,17 @@ def run_scenario(
             if action == "set":
                 if not isinstance(payload, dict):
                     raise ValueError("set payload must be an object of name→value")
+                # Check every name first, so a refused name writes nothing.
+                bad_names = [name for name in payload if not is_variable_name(name)]
+                if bad_names:
+                    raise ValueError(
+                        "not a variable name (a Python identifier that is not a keyword): %s"
+                        % ", ".join(map(repr, bad_names))
+                    )
                 for var_name, var_value in payload.items():
-                    set_var(project_path, str(var_name), var_value)
+                    reply = set_var(project_path, var_name, var_value)
+                    if not reply.get("ok"):
+                        raise RuntimeError(reply.get("error") or "set %s failed" % var_name)
                 last_action = "set(%s)" % ", ".join(str(k) for k in payload)
                 step_result["status"] = "passed"
             elif action == "eval":
@@ -2697,12 +2723,15 @@ def run_scenario(
                 step_result["status"] = "passed"
                 last_action = "click_at(%s,%s)" % (coords.get("x"), coords.get("y"))
             elif action == "advance":
-                count = 1
+                # Schema: null, an integer >= 1, or {"count": integer >= 1}.
                 if isinstance(payload, dict):
-                    count = int(payload.get("count") or 1)
-                elif isinstance(payload, (int, float)) and not isinstance(payload, bool):
-                    count = int(payload)
-                for _ in range(max(1, count)):
+                    # A misspelt key would otherwise advance once, silently.
+                    count = payload.get("count", 1) if set(payload) <= {"count"} else None
+                else:
+                    count = 1 if payload is None else payload
+                if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                    raise ValueError('advance takes null, an integer >= 1, or {"count": integer >= 1}')
+                for _ in range(count):
                     reply = advance(project_path)
                     if not reply.get("ok", True) and reply.get("error"):
                         raise RuntimeError(reply.get("error"))
