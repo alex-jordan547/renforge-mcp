@@ -161,7 +161,8 @@ def _scan_linked_directory(
     the target, even when the target would turn out to be empty: knowing it
     is empty would itself cost a listing. Time spent after the last entry
     check is charged before the scan returns, and a source-free result that
-    the charge leaves over budget is uninspectable too.
+    the charge leaves over budget is uninspectable too. A link that fails to
+    resolve, or does not lead to a directory, is charged for the time it took.
     """
     if budget is None:
         budget = _LinkedScanBudget()
@@ -170,20 +171,6 @@ def _scan_linked_directory(
     # Resolving the link and checking its target can be slow too (a network
     # mount), so the clock starts before them.
     last_check = time.monotonic()
-    try:
-        target = link.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return _UNINSPECTABLE_LINKED_DIRECTORY
-    if not target.is_dir():
-        return _UNINSPECTABLE_LINKED_DIRECTORY
-
-    directories: list[str] = []
-    files: list[str] = []
-    complete = True
-
-    def _record_error(_exc: OSError) -> None:
-        nonlocal complete
-        complete = False
 
     def _time_exceeded() -> bool:
         # Charge the time since the last check, so the time between scans of
@@ -193,6 +180,25 @@ def _scan_linked_directory(
         budget.seconds -= now - last_check
         last_check = now
         return budget.seconds < 0
+
+    # A link that fails to resolve, or resolves to something that is not a
+    # directory, has still spent its time: charge it so later links see it.
+    try:
+        target = link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        _time_exceeded()
+        return _UNINSPECTABLE_LINKED_DIRECTORY
+    if not target.is_dir():
+        _time_exceeded()
+        return _UNINSPECTABLE_LINKED_DIRECTORY
+
+    directories: list[str] = []
+    files: list[str] = []
+    complete = True
+
+    def _record_error(_exc: OSError) -> None:
+        nonlocal complete
+        complete = False
 
     def _budget_exceeded() -> bool:
         # Charge one entry and the time since the last check.

@@ -2319,6 +2319,45 @@ def test_shadow_scan_charges_the_time_spent_resolving_the_link(monkeypatch, tmp_
     assert budget.seconds < 0
 
 
+@pytest.mark.parametrize("failure", ["resolve_error", "resolve_loop", "not_a_directory"])
+def test_shadow_scan_charges_a_slow_link_that_fails_to_resolve(
+    monkeypatch, tmp_path: Path, failure: str
+) -> None:
+    """A slow link that cannot be resolved still spends the budget, so the next link is skipped."""
+    import renforge.editor.shadow as shadow
+
+    not_a_directory = tmp_path / "external.txt"
+    not_a_directory.write_text("x", encoding="utf-8")
+    now = [0.0]
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _SlowFailingLink:
+        def resolve(self, strict: bool = False) -> Path:
+            now[0] += 10.0
+            if failure == "resolve_error":
+                raise OSError("stale handle")
+            if failure == "resolve_loop":
+                raise RuntimeError("symlink loop")
+            return not_a_directory
+
+    resolved_next: list[bool] = []
+
+    class _NextLink:
+        def resolve(self, strict: bool = False) -> Path:
+            resolved_next.append(True)
+            return tmp_path
+
+    budget = shadow._LinkedScanBudget(entries=100, seconds=5.0)
+
+    first = shadow._scan_linked_directory(_SlowFailingLink(), budget)  # type: ignore[arg-type]
+    second = shadow._scan_linked_directory(_NextLink(), budget)  # type: ignore[arg-type]
+
+    assert first is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert budget.seconds < 0
+    assert second is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert resolved_next == []
+
+
 def test_shadow_root_the_os_cannot_name_is_a_copy_failure(tmp_path: Path) -> None:
     import renforge.editor.shadow as shadow
 
