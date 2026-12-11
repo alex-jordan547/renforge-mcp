@@ -30,6 +30,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
 
 from .util.files import (
+    SCRIPT_SUFFIX,
     game_scan_root,
     list_directory_nofollow,
     make_directory_at_nofollow,
@@ -533,7 +534,11 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     game_real = game_scan_root(game_dir, root)
     if not game_dir.is_dir() or game_real is None:
         return None
-    candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
+    # Only names ending in lower-case .rpy, the scripts Ren'Py loads: glob
+    # matches *.rpy case-insensitively on Windows, as does a literal
+    # options.rpy. options.rpy is read first.
+    scripts = sorted(path for path in game_dir.glob("*.rpy") if path.name.endswith(SCRIPT_SUFFIX))
+    candidates = sorted(scripts, key=lambda path: path.name != "options.rpy")
     seen: set[Path] = set()
     for path in candidates:
         # The path checked is the path read: a script in the resolved game/

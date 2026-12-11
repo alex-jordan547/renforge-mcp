@@ -9,6 +9,7 @@ story-map signature.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import subprocess
@@ -476,7 +477,9 @@ def named_project(tmp_path: Path) -> Path:
     """
     root = tmp_path / "project"
     game = _game(root)
-    (game / "Other.RPY").write_text(f"label unloaded:\n    $ {UNLOADED} = 1\n", encoding="utf-8")
+    (game / "Other.RPY").write_text(
+        f'define config.save_directory = "unloaded-1"\nlabel unloaded:\n    $ {UNLOADED} = 1\n', encoding="utf-8"
+    )
     tl = game / "tl" / "french"
     tl.mkdir(parents=True)
     (tl / "Strings.RPY").write_text(
@@ -498,6 +501,21 @@ def test_scans_report_only_the_scripts_renpy_loads(named_project: Path) -> None:
     assert UNLOADED not in strings and LOADED in strings
     assert _list_script_files(named_project)["files"] == loaded
     assert [Path(entry[0]).as_posix() for entry in _story_map_signature(named_project)[0]] == loaded
+    assert parse_save_directory(named_project) is None
+
+
+def test_the_save_folder_lookup_reads_only_the_scripts_renpy_loads(tmp_path: Path, monkeypatch) -> None:
+    """Stand-in for Windows: glob matching ``*.rpy`` case-insensitively, as pathlib does there."""
+    game = _game(tmp_path / "project")
+    (game / "OPTIONS.RPY").write_text('define config.save_directory = "unloaded-1"\n', encoding="utf-8")
+    (game / "Other.RPY").write_text('define config.save_directory = "unloaded-2"\n', encoding="utf-8")
+    (game / "zz.rpy").write_text('define config.save_directory = "loaded-1"\n', encoding="utf-8")
+
+    def glob_ignoring_case(self, pattern):
+        return (path for path in self.iterdir() if fnmatch.fnmatch(path.name.lower(), pattern.lower()))
+
+    monkeypatch.setattr(Path, "glob", glob_ignoring_case)
+    assert parse_save_directory(game.parent) == "loaded-1"
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that bind")
