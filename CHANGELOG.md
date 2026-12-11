@@ -16,6 +16,17 @@ versioning.
   Previously such a line was dropped, unless its text happened to contain
   "error", "warning" or "info", in which case it was reported with no file and
   line 0.
+- Saving a game with the bridge injected no longer fails with "cannot pickle
+  '_thread.lock' object".
+- A game whose store shadows a builtin or one of the bridge's imports (such as
+  `define id = Character(...)`) no longer breaks the bridge. Names Ren'Py
+  itself rebinds in the store, such as `eval` and `str`, are still read from
+  the store.
+- Start, Back, Quit, Load, Main Menu, and End Replay buttons clicked through
+  `renforge_click_element` or `renforge_click_at`, and
+  `renforge_saves(action="load")` on Ren'Py 8.0 and 8.1, reach the engine
+  instead of reporting an error.
+- The bridge starts on Ren'Py 8.0 and records dialogue on 8.0-8.2.
 
 ## [0.7.6] - 2026-11-18
 

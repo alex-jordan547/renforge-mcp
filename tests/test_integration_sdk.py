@@ -1314,3 +1314,227 @@ translate french strings:
         assert (session.temporary_savedir / 'persistent').is_file()
     assert not root.exists()
     assert snapshot() == before
+
+
+# --- the guard and saves on any 8.x engine ---
+
+# Engine-independent screens, rather than a newer SDK's GUI template.
+_MINIMAL_SCREENS = """
+screen say(who, what):
+    vbox:
+        if who:
+            text who id "who"
+        text what id "what"
+
+label main_menu:
+    return
+"""
+
+
+def _installed_minor(sdk) -> tuple[int, int]:
+    """The (major, minor) of the engine actually installed at ``sdk.root``, read as the resolver reads it.
+
+    ``sdk.version`` is the version that was requested; a compatible SDK of a
+    newer patch, or one from RENPY_SDK_HOME, can be installed instead.
+    """
+    from renforge.sdk import _sdk_internal_version
+
+    installed = _sdk_internal_version(Path(sdk.root))
+    assert installed is not None, sdk
+    major, minor = installed.split(".")[:2]
+    return int(major), int(minor)
+
+
+def _minimal_game(root: Path, script: str) -> Path:
+    """A one-file game that runs on every Ren'Py 8 engine."""
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text(_MINIMAL_SCREENS + script, encoding="utf-8")
+    return root
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_a_game_that_shadows_builtins_still_plays_saves_and_loads(sdk, tmp_path: Path) -> None:
+    """Store names over a builtin and the bridge's imports; saves pickle; loads restart on any 8.x.
+
+    Only names Ren'Py's own common code does not read are shadowed: a game's
+    ``define max = Character(...)`` breaks the engine itself.
+    """
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    game = _minimal_game(tmp_path / "shadow_game", """
+define id = Character("Id")
+default types = ["sword", "shield"]
+default json = {"save": 1}
+default rf_progress = 0
+default rf_who = "Ada"
+default rf_counted = 0
+
+init python:
+    class RfCounter(object):
+        # A field whose every read advances game state (8.0/8.1 interpolate
+        # fields; calls in [...] came in 8.2).
+        @property
+        def next(self):
+            store.rf_counted += 1
+            return store.rf_counted
+
+define rf_counter = RfCounter()
+
+label start:
+    $ rf_progress = 1
+    id "First line, [rf_who] [rf_counter.next]."
+    $ rf_progress = 2
+    id "Second line."
+    extend " And more."
+    $ rf_progress = 3
+    "Last line."
+    return
+""")
+    def wait_for_progress(client, value):
+        seen = None
+        for _ in range(60):
+            try:
+                seen = client.get_var("rf_progress")
+            except Exception:  # not defined yet, or the engine is restarting
+                seen = None
+            if seen == value:
+                break
+            time.sleep(0.25)
+        return seen
+
+    def wait_for_dialogue(client, done):
+        """Poll the shown line until ``done(line)`` holds; return the last line seen."""
+        dialogue = None
+        for _ in range(40):
+            dialogue = client.get_state().get("dialogue")
+            if isinstance(dialogue, str) and done(dialogue):
+                break
+            time.sleep(0.25)
+        return dialogue
+
+    with launch_with_bridge(sdk, RenpyProject(game), startup_timeout=120, editor=False,
+                            savedir="temporary") as session:
+        client = session.client
+        assert wait_for_progress(client, 1) == 1
+        # rf_progress is set just before the line is said: wait for the line.
+        state = client.get_state()
+        for _ in range(40):
+            if state.get("dialogue"):
+                break
+            time.sleep(0.25)
+            state = client.get_state()
+        assert state["current_label"] == "start", state
+        # 8.0-8.2 call the say callbacks without the text; the bridge still records it.
+        # 8.3+ report the displayed line; 8.0-8.2 the line as written, so the
+        # bridge never runs the game's [expressions] again.
+        if _installed_minor(sdk) >= (8, 3):
+            assert state.get("dialogue") == "First line, Ada 1.", state
+        else:
+            assert state.get("dialogue") == "First line, [rf_who] [rf_counter.next].", state
+        assert client.get_var("rf_counted") == 1
+        assert client.get_var("types") == ["sword", "shield"]
+        assert client.get_var("json") == {"save": 1}
+
+        saved = client.save_slot("shadow-a")
+        assert saved["ok"] is True, saved
+
+        client.advance()
+        assert wait_for_progress(client, 2) == 2
+        # rf_progress is set just before the line is said: advance only once it shows.
+        second = wait_for_dialogue(client, lambda line: line == "Second line.")
+        assert second == "Second line.", second
+        # extend shows the previous line plus its own text, on every engine.
+        client.advance()
+        dialogue = wait_for_dialogue(client, lambda line: line.endswith(" And more."))
+        assert isinstance(dialogue, str) and dialogue.startswith("Second line.") and dialogue.endswith(" And more."), dialogue
+
+        loaded = client.load_slot("shadow-a")
+        assert loaded["ok"] is True, loaded
+        assert wait_for_progress(client, 1) == 1
+        assert client.ping().get("pong") is True
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_the_main_menu_start_button_starts_the_game(sdk, tmp_path: Path) -> None:
+    """Clicking a main menu's Start starts the game, Back rolls it back, then it saves and loads, on any 8.x.
+
+    ``Start()`` leaves the main menu's context by raising, and ``Rollback()``
+    raises too (a BaseException on 8.5), so each click has to reach the engine
+    and still get its reply.
+    """
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    root = tmp_path / "menu_game"
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text(_MINIMAL_SCREENS.replace("label main_menu:\n    return\n", "") + """
+# gui.init() installs Ren'Py's screen-based main menu, as the GUI template does.
+init -2 python:
+    gui.init(800, 600)
+
+screen main_menu():
+    vbox:
+        textbutton "Start" action Start()
+        textbutton "Quit" action Quit(confirm=False)
+
+screen rf_quick_menu():
+    textbutton "Back" action Rollback() yalign 1.0
+
+init python:
+    config.overlay_screens.append("rf_quick_menu")
+
+default rf_progress = 0
+
+label start:
+    $ rf_progress = 1
+    "First line."
+    $ rf_progress = 2
+    "Second line."
+    return
+""", encoding="utf-8")
+
+    def wait_for(read, value):
+        seen = None
+        for _ in range(60):
+            try:
+                seen = read()
+            except Exception:  # not defined yet, or the engine is restarting
+                seen = None
+            if seen == value:
+                break
+            time.sleep(0.25)
+        return seen
+
+    def labels(client):
+        return [element.get("text") for element in client.list_ui_elements()]
+
+    with launch_with_bridge(sdk, RenpyProject(root), startup_timeout=120, editor=False,
+                            savedir="temporary") as session:
+        client = session.client
+        assert wait_for(lambda: "Start" in labels(client), True), labels(client)
+        assert client.get_var("rf_progress") == 0
+
+        clicked = client.click_element(text="Start", exact=True)
+        assert clicked.get("ok") is True, clicked
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+        assert wait_for(lambda: client.get_state().get("dialogue"), "First line.") == "First line."
+        assert client.get_state()["current_label"] == "start"
+
+        client.advance()
+        assert wait_for(lambda: client.get_state().get("dialogue"), "Second line.") == "Second line."
+        # Back is shown once there is a line to roll back to; the line is
+        # recorded before the frame that shows it is drawn.
+        assert wait_for(lambda: "Back" in labels(client), True), labels(client)
+        back = client.click_element(text="Back", exact=True)
+        assert back.get("ok") is True, back
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+        assert wait_for(lambda: client.get_state().get("dialogue"), "First line.") == "First line."
+
+        saved = client.save_slot("menu-a")
+        assert saved["ok"] is True, saved
+        client.advance()
+        assert wait_for(lambda: client.get_state().get("dialogue"), "Second line.") == "Second line."
+        loaded = client.load_slot("menu-a")
+        assert loaded["ok"] is True, loaded
+        assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
