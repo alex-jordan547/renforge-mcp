@@ -785,21 +785,51 @@ def test_find_references_fails_rather_than_skip_an_unreadable_script(tmp_path: P
     finally:
         locked.chmod(0o600)
 
-def test_walk_project_keeps_folders_whose_names_differ_only_by_case(tmp_path: Path, monkeypatch) -> None:
-    """Stand-in for a case-sensitive folder on Windows, where Path compares names ignoring case."""
+def test_walk_project_keeps_folders_that_path_equality_would_merge(tmp_path: Path, monkeypatch) -> None:
+    """Stand-in, on any volume, for Windows ``Path`` equality merging ``Scenes`` and ``scenes``.
 
-    class CaselessPath(type(Path())):
+    The Path class here treats ``scenes-a`` and ``scenes-b`` as one name, as
+    Windows Path treats names that differ only by case; real case-variant
+    folders cannot exist on a case-insensitive volume.
+    """
+
+    def fold(path: object) -> str:
+        return str(path).replace("scenes-b", "scenes-a")
+
+    class MergingPath(type(Path())):
         def __eq__(self, other):
-            return isinstance(other, Path) and str(self).casefold() == str(other).casefold()
+            return isinstance(other, Path) and fold(self) == fold(other)
 
         def __hash__(self):
-            return hash(str(self).casefold())
+            return hash(fold(self))
 
+    game = _game(tmp_path / "project")
+    for name in ("scenes-a", "scenes-b"):
+        (game / name).mkdir()
+        (game / name / f"{name}.rpy").write_text("label x:\n", encoding="utf-8")
+    _link_folder(game / "alias", game / "scenes-b")
+    monkeypatch.setattr(files, "Path", MergingPath)
+    walked = sorted(Path(folder).name for folder, _dirs, _names in files.walk_project(game, game))
+    assert walked == ["game", "scenes-a", "scenes-b"]
+
+
+def _folds_case(folder: Path) -> bool:
+    """Whether the volume holding *folder* treats names that differ only by case as one."""
+    probe = folder / "case_probe"
+    probe.mkdir()
+    try:
+        return (folder / "CASE_PROBE").exists()
+    finally:
+        probe.rmdir()
+
+
+def test_walk_project_walks_real_folders_whose_names_differ_only_by_case(tmp_path: Path) -> None:
+    if _folds_case(tmp_path):
+        pytest.skip("this volume treats names that differ only by case as one")
     game = _game(tmp_path / "project")
     for name in ("Scenes", "scenes"):
         (game / name).mkdir()
         (game / name / f"{name}.rpy").write_text("label x:\n", encoding="utf-8")
     _link_folder(game / "alias", game / "scenes")
-    monkeypatch.setattr(files, "Path", CaselessPath)
     walked = sorted(Path(folder).name for folder, _dirs, _names in files.walk_project(game, game))
     assert walked == ["Scenes", "game", "scenes"]
