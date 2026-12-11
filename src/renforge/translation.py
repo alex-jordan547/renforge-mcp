@@ -51,7 +51,11 @@ def _quoted_text(line: str) -> str | None:
 
 
 def list_languages(project_path: str | Path) -> list[str]:
-    """Return the translation languages present under ``game/tl/``."""
+    """Return the translation languages present under ``game/tl/``.
+
+    Only folders named as a language the translation tools accept
+    (:func:`invalid_language`) are listed.
+    """
     root = Path(project_path).expanduser().resolve()
     game = root / "game"
     tl = game / _TL_DIR
@@ -62,7 +66,10 @@ def list_languages(project_path: str | Path) -> list[str]:
     return sorted(
         d.name
         for d in tl.iterdir()
-        if d.name not in _RESERVED and scan_target(d, game_real, suffix=None) is not None and d.is_dir()
+        if d.name not in _RESERVED
+        and invalid_language(d.name) is None
+        and scan_target(d, game_real, suffix=None) is not None
+        and d.is_dir()
     )
 
 

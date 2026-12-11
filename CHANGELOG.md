@@ -54,7 +54,8 @@ versioning.
   Ren'Py, which joins
   it into `game/tl/<language>/` unchecked, so `../..` wrote translation
   files outside the project. The dashboard's translation routes refuse it
-  with `translation_language_invalid`.
+  with `translation_language_invalid`, and `renforge_languages` no longer
+  lists a `game/tl/` folder with such a name.
 
 ## [0.7.6] - 2026-11-18
 

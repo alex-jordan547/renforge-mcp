@@ -27,6 +27,16 @@ def test_list_languages_reads_tl_dir(tmp_path: Path) -> None:
     assert list_languages(tmp_path / "proj") == ["french", "spanish"]
 
 
+def test_list_languages_skips_folders_that_are_not_language_names(tmp_path: Path) -> None:
+    """The translation tools refuse such a name with LANGUAGE_INVALID, so it is not offered."""
+    tl = tmp_path / "proj" / "game" / "tl"
+    (tl / "french").mkdir(parents=True)
+    for name in ("pt-br", "my lang", "1st", "back.up"):
+        (tl / name).mkdir()
+
+    assert list_languages(tmp_path / "proj") == ["french"]
+
+
 def test_list_languages_without_tl_dir(tmp_path: Path) -> None:
     (tmp_path / "proj" / "game").mkdir(parents=True)
     assert list_languages(tmp_path / "proj") == []
