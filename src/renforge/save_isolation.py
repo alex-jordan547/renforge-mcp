@@ -7,8 +7,9 @@ so it cannot read or write the user's normal Ren'Py state (saves, persistent
 data, preferences, and ``$HOME/.renpy``).
 
 Selected host slots can be copied into an isolated session with
-``renforge_saves(action="import")``. This module never bind-mounts the user
-tree.
+``renforge_saves(action="import")``. One-shot Ren'Py commands (lint, compile
+dumps, translations) run under ``renpy_tool_environment``. This module never
+bind-mounts the user tree.
 
 This is application-layer isolation, not an OS sandbox: the game still runs
 as the user and can reach any path it names explicitly.
@@ -25,6 +26,9 @@ import shutil
 import stat
 import sys
 import tempfile
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
@@ -1081,3 +1085,87 @@ def _preserve_x11_auth(host_env: Mapping[str, str]) -> dict[str, str]:
         if xauth.is_file():
             extra["XAUTHORITY"] = str(xauth.resolve())
     return extra
+
+
+# Loaded by Ren'Py from RENPY_SEARCHPATH before it reads persistent data or
+# sets up save locations. Sessions do the same from a ``python early`` file.
+# A .rpe zip (its autorun.py runs) loads on every Ren'Py 8; the plain .rpe.py
+# form loads only from 8.3 on.
+TOOL_SAVES_ADAPTER_FILENAME = "renforge_tool_saves.rpe"
+TOOL_SAVES_ADAPTER_SOURCE = """\
+import os
+import renpy
+
+_savedir = os.environ["RENFORGE_SAVEDIR"]
+renpy.config.savedir = _savedir
+_renforge_persistent_init = renpy.persistent.init
+
+
+def _renforge_private_persistent_init(*args, **kwargs):
+    # A game's python early block can set config.savedir after this adapter
+    # ran; persistent data is read from it before save locations are set up.
+    renpy.config.savedir = _savedir
+    return _renforge_persistent_init(*args, **kwargs)
+
+
+renpy.persistent.init = _renforge_private_persistent_init
+
+
+def _renforge_one_save_location():
+    # One private location: no game/saves, no extra_savedirs, no scan thread.
+    storage = renpy.savelocation
+    location = storage.MultiLocation()
+    location.add(storage.FileLocation(_savedir))
+    location.scan()
+    renpy.loadsave.location = location
+
+
+renpy.savelocation.init = _renforge_one_save_location
+"""
+
+
+def write_renpy_extension(path: Path, source: str) -> Path:
+    """Write *source* as a Ren'Py ``.rpe`` extension at *path* and return it.
+
+    Ren'Py runs the zip's ``autorun.py`` when it finds the file on its search
+    path, early in startup; every Ren'Py 8 release loads this form.
+    """
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as extension:
+        extension.writestr("autorun.py", source)
+    return path
+
+
+@contextmanager
+def renpy_tool_environment() -> Iterator[dict[str, str]]:
+    """Environment for a one-shot Ren'Py command run against a game.
+
+    Ren'Py writes the game's persistent data (and save tokens) whenever it
+    starts, even for ``lint``. Without this, a lint run rewrites the player's
+    ``~/.renpy/<game>/persistent`` and ``game/saves/persistent``. The command
+    gets a disposable HOME, one disposable save location (reapplied before
+    persistent data loads, whatever the game's ``python early`` sets) and a
+    disposable ``RENPY_PATH_TO_SAVES`` and ``RENPY_MULTIPERSISTENT``, all removed when the block exits. Callers that need their own
+    ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
+    """
+    with tempfile.TemporaryDirectory(prefix="renforge-tool-", ignore_cleanup_errors=True) as root:
+        base = Path(root)
+        adapter_dir = base / "adapter"
+        adapter_dir.mkdir()
+        write_renpy_extension(adapter_dir / TOOL_SAVES_ADAPTER_FILENAME, TOOL_SAVES_ADAPTER_SOURCE)
+        home = base / HOME_DIRNAME
+        _prepare_isolated_home(home)
+        saves = base / SAVES_DIRNAME
+        saves.mkdir()
+        env = _home_environ(home, host_env=None)
+        env["RENFORGE_SAVEDIR"] = str(saves)
+        # Ren'Py roots its save folder and its save tokens here when set, so an
+        # inherited host value would send token writes to the player's location.
+        env["RENPY_PATH_TO_SAVES"] = str(saves)
+        # MultiPersistent prefers this over HOME, so an inherited host value
+        # would reach the player's shared data.
+        multipersistent = base / "multipersistent"
+        multipersistent.mkdir()
+        env["RENPY_MULTIPERSISTENT"] = str(multipersistent)
+        existing = os.environ.get("RENPY_SEARCHPATH", "")
+        env["RENPY_SEARCHPATH"] = f"{adapter_dir}::{existing}" if existing else str(adapter_dir)
+        yield env

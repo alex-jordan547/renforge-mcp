@@ -173,6 +173,16 @@ retain their state. Requesting `empty` with a reused save directory is rejected
 before files are touched. The former marker-only `copy` and `fixture` persistent
 modes are removed; import selected save slots explicitly instead.
 
+One-shot SDK commands (dashboard lint, `renforge_validate` shadow lint,
+compile dumps for graph inspection, and the translation and dialogue tools)
+always run this way, whatever the launch defaults: Ren'Py writes a game's
+persistent data whenever it starts, `lint` included, so each run gets a
+disposable HOME, a single disposable save location (reapplied before persistent
+data loads, so a game whose `python early` sets `config.savedir` still reads
+none of the player's), and a disposable `RENPY_MULTIPERSISTENT`, all removed
+when the command ends. The save adapter, like the dump adapter, ships as a `.rpe` zip, the
+extension form every Ren'Py 8 loads (`.rpe.py` loads only from 8.3).
+
 This is game-state isolation for ordinary Ren'Py operations. It adds no OS
 sandbox, namespace, mount, network restriction, or arbitrary-Python containment.
 Project source, bytecode, caches, and logs still use the project directory.

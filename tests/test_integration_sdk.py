@@ -1314,3 +1314,109 @@ translate french strings:
         assert (session.temporary_savedir / 'persistent').is_file()
     assert not root.exists()
     assert snapshot() == before
+
+
+# --- one-shot commands on any 8.x engine ---
+
+# Engine-independent screens, rather than a newer SDK's GUI template.
+_MINIMAL_SCREENS = """
+screen say(who, what):
+    vbox:
+        if who:
+            text who id "who"
+        text what id "what"
+
+label main_menu:
+    return
+"""
+
+
+def _minimal_game(root: Path, script: str) -> Path:
+    """A one-file game that runs on every Ren'Py 8 engine."""
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text(_MINIMAL_SCREENS + script, encoding="utf-8")
+    return root
+
+
+def test_lint_leaves_the_players_persistent_data_alone(sdk, tmp_path: Path, monkeypatch) -> None:
+    """Ren'Py writes persistent data whenever it starts, lint included."""
+    from renforge import lint
+
+    game = _minimal_game(tmp_path / "lint_game", """
+define config.save_directory = "renforge-lint-canary"
+label start:
+    "Hello."
+    return
+""")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+
+    result = lint.run_lint(game, timeout=180)
+
+    assert "lint report" in result["raw"].lower(), result
+    assert not (home / ".renpy").exists()
+    assert not (home / "Library" / "RenPy").exists()
+    assert not (home / "AppData" / "Roaming" / "RenPy").exists()
+    assert not (game / "game" / "saves").exists()
+
+
+def test_lint_keeps_its_private_savedir_when_the_game_sets_one_early(sdk, tmp_path: Path, monkeypatch) -> None:
+    """A game's python early may point config.savedir at the player's folder; lint still reads and writes none of it."""
+    from renforge import lint
+
+    player = tmp_path / "player-saves"
+    player.mkdir()
+    game = _minimal_game(tmp_path / "early_savedir_game", """
+python early:
+    import os
+    config.savedir = os.environ["RENFORGE_TEST_PLAYER_SAVEDIR"]
+
+init python:
+    # Persistent data was loaded from this folder just before init ran.
+    with open(os.environ["RENFORGE_TEST_SAVEDIR_MARKER"], "w") as _marker:
+        _marker.write(config.savedir)
+
+label start:
+    "Hello."
+    return
+""")
+    marker = tmp_path / "savedir-used.txt"
+    monkeypatch.setenv("RENFORGE_TEST_PLAYER_SAVEDIR", str(player))
+    monkeypatch.setenv("RENFORGE_TEST_SAVEDIR_MARKER", str(marker))
+    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+
+    result = lint.run_lint(game, timeout=180)
+
+    assert "lint report" in result["raw"].lower(), result
+    used = marker.read_text(encoding="utf-8")
+    assert Path(used) != player and "renforge-tool-" in used, used
+    assert sorted(path.name for path in player.iterdir()) == []
+
+
+def test_native_dump_loads_its_adapter_on_this_engine(sdk, tmp_path: Path, monkeypatch) -> None:
+    """The .rpe adapter form loads on every Ren'Py 8; the dump still lists the labels."""
+    from renforge import dump as dump_module
+    from renforge.dump import normalize_definitions, run_native_dump
+    from renforge.project import RenpyProject
+
+    # Before 8.4 the dump works without the adapter, so prove it ran.
+    marker = tmp_path / "adapter-ran.txt"
+    monkeypatch.setenv("RENFORGE_TEST_ADAPTER_MARKER", str(marker))
+    monkeypatch.setattr(dump_module, "JSON_DUMP_ADAPTER_SOURCE", dump_module.JSON_DUMP_ADAPTER_SOURCE + (
+        "\nimport os as _renforge_test_os\n"
+        "open(_renforge_test_os.environ['RENFORGE_TEST_ADAPTER_MARKER'], 'w').write('loaded')\n"))
+
+    game = _minimal_game(tmp_path / "dump_game", """
+label start:
+    "Hello."
+    jump second
+label second:
+    return
+""")
+    raw = run_native_dump(sdk, RenpyProject(game), timeout=180)
+    labels = {d["name"] for d in normalize_definitions(raw) if d["kind"] == "label"}
+    assert {"main_menu", "start", "second"} <= labels
+    assert marker.read_text(encoding="utf-8") == "loaded"

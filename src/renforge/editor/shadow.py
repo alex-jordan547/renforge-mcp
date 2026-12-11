@@ -11,6 +11,7 @@ import time
 from typing import Any, Iterable
 
 from ..project import RenpyProject
+from ..save_isolation import renpy_tool_environment
 from ..sdk import RenpySdk
 from ..util.files import copy_regular_file_nofollow, fsync_directory, write_exclusive_bytes
 from ..util.subprocess import run_command
@@ -899,14 +900,21 @@ def run_shadow_lint(
     timeout: float,
     error_code: bool = True,
 ) -> ShadowLintResult:
+    """Run ``renpy lint`` on a shadow copy and return its bounded transcript.
+
+    The SDK runs under :func:`renpy_tool_environment`, so the shadow lint
+    cannot read or write the player's persistent data or saves.
+    """
     command = sdk.launch_command(shadow_root.resolve(strict=True), "lint")
     if error_code:
         command.append("--error-code")
-    result = run_command(
-        command,
-        timeout=timeout,
-        max_output_bytes=MAX_DIAGNOSTICS_BYTES,
-    )
+    with renpy_tool_environment() as env:
+        result = run_command(
+            command,
+            timeout=timeout,
+            max_output_bytes=MAX_DIAGNOSTICS_BYTES,
+            env=env,
+        )
     stdout_text = result.stdout or ""
     stderr_text = result.stderr or ""
     bounded_stdout, trunc_stdout = _bounded_output(stdout_text, MAX_DIAGNOSTICS_BYTES)

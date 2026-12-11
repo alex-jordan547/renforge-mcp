@@ -8,11 +8,14 @@ import os
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from renforge.save_isolation import (
+    TOOL_SAVES_ADAPTER_FILENAME,
+    TOOL_SAVES_ADAPTER_SOURCE,
     agent_session_id,
     apply_launch_isolation_defaults,
     classify_savedir,
@@ -28,6 +31,7 @@ from renforge.save_isolation import (
     parse_save_directory,
     path_exposes_user_saves,
     resolve_launch_isolation,
+    renpy_tool_environment,
     reuse_keeps_isolation,
 )
 
@@ -1732,3 +1736,93 @@ def test_every_import_failure_carries_an_empty_write_receipt(tmp_path: Path) -> 
         assert result["files_touched"] == [], kwargs
     assert live.saves(str(tmp_path / "nowhere"), "import", slot="1-1")["files_touched"] == []
     assert "files_touched" not in live.saves(str(tmp_path), "list_user", slot="1-1")
+
+
+def test_renpy_tool_environment_keeps_one_shot_commands_out_of_player_saves(monkeypatch) -> None:
+    # Ren'Py writes persistent data on every start, lint included.
+    monkeypatch.setenv("RENPY_SEARCHPATH", "/already/there")
+    with renpy_tool_environment() as env:
+        home = Path(env["HOME"])
+        assert home.is_dir() and home != Path.home()
+        assert Path(env["RENFORGE_SAVEDIR"]).is_dir()
+        adapter_dir, existing = env["RENPY_SEARCHPATH"].split("::", 1)
+        assert existing == "/already/there"
+        with zipfile.ZipFile(Path(adapter_dir) / TOOL_SAVES_ADAPTER_FILENAME) as extension:
+            adapter = extension.read("autorun.py").decode("utf-8")
+        assert "renpy.savelocation.init = " in adapter
+    assert not home.exists()
+
+
+def test_renpy_tool_environment_without_a_searchpath_names_only_its_adapter(monkeypatch) -> None:
+    monkeypatch.delenv("RENPY_SEARCHPATH", raising=False)
+    with renpy_tool_environment() as env:
+        assert "::" not in env["RENPY_SEARCHPATH"]
+        assert (Path(env["RENPY_SEARCHPATH"]) / TOOL_SAVES_ADAPTER_FILENAME).is_file()
+
+
+def test_the_tool_saves_adapter_loads_on_every_supported_engine() -> None:
+    """Ren'Py 8.0-8.2 load only .rpe zip extensions (their autorun.py); .rpe.py came in 8.3."""
+    with renpy_tool_environment() as env:
+        adapter_dir = Path(env["RENPY_SEARCHPATH"].split("::", 1)[0])
+        autoruns = []
+        for name in sorted(os.listdir(adapter_dir)):
+            if name.lower().endswith(".rpe"):  # the only extension 8.0-8.2 load
+                with zipfile.ZipFile(adapter_dir / name) as extension:
+                    autoruns.append(extension.read("autorun.py").decode("utf-8"))
+        assert autoruns == [TOOL_SAVES_ADAPTER_SOURCE]
+        # 8.3 and later also load .rpe.py; the adapter must not run twice there.
+        assert not [name for name in os.listdir(adapter_dir) if name.lower().endswith(".rpe.py")]
+
+
+
+def test_renpy_tool_environment_overrides_an_inherited_multipersistent(monkeypatch, tmp_path: Path) -> None:
+    """RENPY_MULTIPERSISTENT beats HOME for MultiPersistent; a host value would let lint write the player's."""
+    host = tmp_path / "host-multipersistent"
+    monkeypatch.setenv("RENPY_MULTIPERSISTENT", str(host))
+    with renpy_tool_environment() as env:
+        mp = Path(env["RENPY_MULTIPERSISTENT"])
+        assert mp != host
+        assert mp.is_dir()
+        assert mp.parent == Path(env["RENFORGE_SAVEDIR"]).parent
+    assert not mp.exists()
+
+
+def test_renpy_tool_environment_overrides_an_inherited_path_to_saves(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py roots saves and save tokens at RENPY_PATH_TO_SAVES; a host value would reach the player's."""
+    host = tmp_path / "host-saves"
+    monkeypatch.setenv("RENPY_PATH_TO_SAVES", str(host))
+    with renpy_tool_environment() as env:
+        saves = Path(env["RENPY_PATH_TO_SAVES"])
+        assert saves != host
+        assert saves == Path(env["RENFORGE_SAVEDIR"])
+        assert saves.is_dir()
+    assert not saves.exists()
+
+
+def test_the_tool_saves_adapter_reapplies_the_savedir_before_persistent_loads() -> None:
+    """A game's ``python early`` may set config.savedir after the adapter ran, before persistent.init()."""
+    import types
+
+    loaded_from = []
+    renpy = types.ModuleType("renpy")
+    renpy.config = types.SimpleNamespace(savedir=None)
+    renpy.persistent = types.SimpleNamespace(init=lambda: loaded_from.append(renpy.config.savedir) or "persistent")
+    renpy.savelocation = types.SimpleNamespace()
+    modules = {"renpy": renpy}
+    environ = {"RENFORGE_SAVEDIR": "/private/saves"}
+
+    import builtins
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "renpy":
+            return modules["renpy"]
+        if name == "os":
+            return types.SimpleNamespace(environ=environ)
+        return real_import(name, *args, **kwargs)
+
+    exec(compile(TOOL_SAVES_ADAPTER_SOURCE, "autorun.py", "exec"), {"__builtins__": {**vars(builtins), "__import__": fake_import}})
+    assert renpy.config.savedir == "/private/saves"
+    renpy.config.savedir = "/player/saves"  # the game's python early
+    assert renpy.persistent.init() == "persistent"
+    assert loaded_from == ["/private/saves"]

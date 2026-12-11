@@ -4,12 +4,14 @@ import json
 import stat
 import sys
 import types
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from renforge import dump as dump_mod
+from renforge.save_isolation import TOOL_SAVES_ADAPTER_FILENAME
 
 
 class _FakeNode:
@@ -178,7 +180,8 @@ def test_run_native_dump_injects_adapter_without_touching_sdk(
         seen["adapter_dir"] = adapter_dir
         seen["searchpath"] = searchpath
         assert adapter.is_file()
-        text = adapter.read_text(encoding="utf-8")
+        with zipfile.ZipFile(adapter) as extension:
+            text = extension.read("autorun.py").decode("utf-8")
         assert "renforge json-dump adapter" in text
         assert "unwrap" in text
         out_path = Path(command[command.index("--json-dump") + 1])
@@ -207,6 +210,9 @@ def test_run_native_dump_prepends_adapter_to_existing_searchpath(
         seen["first"] = first
         seen["rest"] = rest
         assert (Path(first) / dump_mod.JSON_DUMP_ADAPTER_FILENAME).is_file()
+        # Then the adapter that keeps the run out of the player's saves, then the caller's path.
+        tool_adapter, seen["existing"] = rest.split("::", 1)
+        assert (Path(tool_adapter) / TOOL_SAVES_ADAPTER_FILENAME).is_file()
         out_path = Path(command[command.index("--json-dump") + 1])
         out_path.write_text("{}", encoding="utf-8")
         return SimpleNamespace(returncode=0, timed_out=False, stdout="", stderr="")
@@ -215,8 +221,8 @@ def test_run_native_dump_prepends_adapter_to_existing_searchpath(
 
     dump_mod.run_native_dump(SimpleNamespace(), _fake_project())
 
-    assert seen["rest"] == "/already/there"
-    assert "renforge-dump-adapter-" in Path(seen["first"]).name
+    assert seen["existing"] == "/already/there"
+    assert Path(seen["first"]).parent.name.startswith("renforge-dump-")
 
 
 def test_run_native_dump_is_isolated_across_concurrent_calls(
@@ -252,3 +258,68 @@ def test_normalize_definitions_flattens_label_locations() -> None:
         {"name": "start", "kind": "label", "file": "game/script.rpy", "line": 12},
         {"name": "hud", "kind": "screen", "file": "game/screens.rpy", "line": 4},
     ]
+
+
+def test_run_native_dump_removes_the_partial_file_a_timeout_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left: dict[str, Path] = {}
+
+    def timed_out(command, **kwargs):
+        out = Path(command[command.index("--json-dump") + 1])
+        partial = out.with_name(out.name + ".new")
+        partial.write_text("{", encoding="utf-8")
+        left["partial"] = partial
+        return SimpleNamespace(returncode=-9, timed_out=True, stdout="", stderr="")
+
+    monkeypatch.setattr(dump_mod, "run_command", timed_out)
+    with pytest.raises(RuntimeError, match="no JSON dump"):
+        dump_mod.run_native_dump(SimpleNamespace(root=Path("/sdk")), _fake_project())
+    assert not left["partial"].exists()
+
+
+def test_run_native_dump_writes_into_its_own_private_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dump lands in the run's temporary folder, off the search path, and leaves with it."""
+    seen: dict[str, Path] = {}
+
+    def fake_run(command, **kwargs):
+        seen["adapter"] = Path(kwargs["env"]["RENPY_SEARCHPATH"].split("::", 1)[0])
+        seen["out"] = Path(command[command.index("--json-dump") + 1])
+        seen["out"].with_name(seen["out"].name + ".new").write_text("{", encoding="utf-8")
+        seen["out"].write_text("{}", encoding="utf-8")
+        return SimpleNamespace(returncode=0, timed_out=False, stdout="", stderr="")
+
+    monkeypatch.setattr(dump_mod, "run_command", fake_run)
+    assert dump_mod.run_native_dump(SimpleNamespace(), _fake_project()) == {}
+
+    out_dir, adapter_dir = seen["out"].parent, seen["adapter"]
+    assert out_dir.parent == adapter_dir.parent
+    assert out_dir != adapter_dir
+    assert not out_dir.parent.exists()
+
+
+def test_the_dump_adapter_loads_on_every_supported_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ren'Py 8.0-8.2 load only .rpe zip extensions (their autorun.py); .rpe.py came in 8.3."""
+    import os
+
+    autoruns: list[str] = []
+    loose: list[str] = []
+
+    def fake_run(command, **kwargs):
+        adapter_dir = Path(kwargs["env"]["RENPY_SEARCHPATH"].split("::", 1)[0])
+        for name in sorted(os.listdir(adapter_dir)):
+            if name.lower().endswith(".rpe"):  # the only extension 8.0-8.2 load
+                with zipfile.ZipFile(adapter_dir / name) as extension:
+                    autoruns.append(extension.read("autorun.py").decode("utf-8"))
+            elif name.lower().endswith(".rpe.py"):
+                loose.append(name)
+        out_path = Path(command[command.index("--json-dump") + 1])
+        out_path.write_text("{}", encoding="utf-8")
+        return SimpleNamespace(returncode=0, timed_out=False, stdout="", stderr="")
+
+    monkeypatch.setattr(dump_mod, "run_command", fake_run)
+    dump_mod.run_native_dump(SimpleNamespace(), _fake_project())
+
+    assert autoruns == [dump_mod.JSON_DUMP_ADAPTER_SOURCE]
+    # 8.3 and later also load .rpe.py; the adapter must not run twice there.
+    assert loose == []
