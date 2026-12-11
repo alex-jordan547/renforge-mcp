@@ -105,7 +105,7 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
     # A game/ link that leads out of the project would list another tree.
     if game_root.exists() and resolves_inside(game_root, project_root):
         game_real = game_root.resolve()
-        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root) for name in names)
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root, game_real) for name in names)
         for file_path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             stats = scan_stat(file_path, game_real)
             if stats is None:

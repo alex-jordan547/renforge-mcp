@@ -145,7 +145,7 @@ def find_references(
     # A game/ link that leads out of the project would search another tree.
     if game.is_dir() and resolves_inside(game, root):
         game_real = game.resolve()
-        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game) for name in names)
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game, game_real) for name in names)
         for path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             relative = path.relative_to(root).as_posix()
             if file_glob and not fnmatch(relative, file_glob):

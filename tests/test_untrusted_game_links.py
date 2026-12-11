@@ -18,11 +18,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from renforge import scanner
 from renforge.assets import analyze_assets
+from renforge.save_isolation import parse_save_directory
 from renforge.scanner import scan_project
 from renforge.symbols import find_references
 from renforge.translation import list_languages, list_translation_strings
 from renforge.ui.graph import _story_map_signature, resolve_game_file_path
+from renforge.ui import server as ui_server
 from renforge.ui.server import _list_script_files
 from renforge.util import files
 
@@ -93,25 +96,47 @@ def test_scans_skip_a_linked_script(tmp_path: Path) -> None:
 
 
 def _linked_game(tmp_path: Path, target: Path) -> Path:
-    """A project whose game/ is a symlink to *target*, which holds script.rpy."""
+    """A project whose game/ is a link (a junction on Windows) to *target*, which holds script.rpy."""
     target.mkdir(parents=True)
     (target / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
     root = tmp_path / "project"
     root.mkdir(exist_ok=True)
-    try:
-        (root / "game").symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks are not available")
+    _link_folder(root / "game", target)
     return root
 
 
-def test_a_game_folder_linked_inside_the_project_scans_normally(tmp_path: Path) -> None:
-    root = _linked_game(tmp_path, tmp_path / "project" / "src_game")
+# Each scan, run on a project whose game/ is a link that stays inside it.
+_SCANS_OF_A_LINKED_GAME = {
+    "scan_project": lambda root: [item["file"] for item in scan_project(str(root))["files"]]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "find_references": lambda root: len(find_references(root, "start")["occurrences"]) == 1,
+    "analyze_assets": lambda root: analyze_assets(root)["asset_files"] == ["picture.png"],
+    "list_languages": lambda root: list_languages(root) == ["french"],
+    "list_translation_strings": lambda root: [row["tr"] for row in list_translation_strings(root, "french")]
+    == ["Bonjour"],
+    "_list_script_files": lambda root: _list_script_files(root)["files"]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "_story_map_signature": lambda root: [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "resolve_game_file_path": lambda root: resolve_game_file_path(root, "game/script.rpy")["ok"] is True,
+    "parse_save_directory": lambda root: parse_save_directory(root) == "linked-1",
+}
 
-    assert [item["file"] for item in scan_project(str(root))["files"]] == ["game/script.rpy"]
-    assert len(find_references(root, "start")["occurrences"]) == 1
-    assert _list_script_files(root)["files"] == ["game/script.rpy"]
-    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == ["game/script.rpy"]
+
+@pytest.mark.parametrize("scan", sorted(_SCANS_OF_A_LINKED_GAME))
+def test_every_scan_reads_a_game_folder_linked_inside_the_project(tmp_path: Path, scan: str) -> None:
+    """The scan root itself may be a link that stays inside the project; every scan reads through it."""
+    target = tmp_path / "project" / "src_game"
+    root = _linked_game(tmp_path, target)
+    (target / "script.rpy").write_text(
+        'define config.save_directory = "linked-1"\nlabel start:\n    return\n', encoding="utf-8"
+    )
+    (target / "picture.png").write_bytes(b"")
+    (target / "tl" / "french").mkdir(parents=True)
+    (target / "tl" / "french" / "strings.rpy").write_text(
+        'translate french strings:\n    old "Hello"\n    new "Bonjour"\n', encoding="utf-8"
+    )
+    assert _SCANS_OF_A_LINKED_GAME[scan](root)
 
 
 def test_a_game_folder_linked_out_of_the_project_is_refused_by_every_scan(tmp_path: Path) -> None:
@@ -270,7 +295,7 @@ def _link_folder(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
-def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path) -> None:
+def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path, monkeypatch) -> None:
     """On Windows real junctions, on POSIX symlinks: links inside game/ are walked, loops end."""
     root = tmp_path / "project"
     game = _game(root)
@@ -281,6 +306,16 @@ def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path) -> None:
     _link_folder(game / "parts" / "back", game)  # back to an ancestor
     _link_folder(game / "m1" / "to2", game / "m2")  # mutual links
     _link_folder(game / "m2" / "to1", game / "m1")
+    # Fail, rather than hang, if a loop is walked.
+    real_walk = files.walk_project
+
+    def bounded_walk(*args, **kwargs):
+        for count, entry in enumerate(real_walk(*args, **kwargs)):
+            assert count < 50, "the walk did not end"
+            yield entry
+
+    monkeypatch.setattr(scanner, "walk_project", bounded_walk)
+    monkeypatch.setattr(ui_server, "walk_project", bounded_walk)
 
     listed = [item["file"] for item in scan_project(str(root))["files"]]
     assert {"game/script.rpy", "game/parts/x.rpy", "game/m1/a.rpy", "game/m2/b.rpy"} <= set(listed)
@@ -288,6 +323,16 @@ def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path) -> None:
     assert len(listed) <= 6, listed
     assert not any("/back/" in path or ("to1" in path and "to2" in path) for path in listed), listed
     assert set(_list_script_files(root)["files"]) == set(listed)
+
+
+def test_walk_project_does_not_enter_a_link_to_an_ancestor_of_its_top(tmp_path: Path) -> None:
+    """Walking game/tl/french inside game/: a link up to game/ would walk the language again."""
+    game = _game(tmp_path / "project")
+    french = game / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "up", game)
+    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(french, game)]
+    assert walked == ["french"]
 
 
 def test_a_tl_folder_linked_elsewhere_in_the_project_is_not_read(tmp_path: Path) -> None:

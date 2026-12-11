@@ -221,7 +221,7 @@ def _list_script_files(project_root: Path) -> dict[str, Any]:
         game_real = game_root.resolve()
         files = sorted(
             "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
-            for folder, _dirs, names in walk_project(game_root)
+            for folder, _dirs, names in walk_project(game_root, game_real)
             for name in names
             if name.endswith(".rpy") and _is_scanned_script(Path(folder) / name, game_real)
         )

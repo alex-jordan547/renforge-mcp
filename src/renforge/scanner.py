@@ -87,7 +87,7 @@ def scan_project(project_path: str) -> Dict[str, Any]:
         return result
     game_real = Path(game_root).resolve()
 
-    for root, _dirs, filenames in walk_project(game_root):
+    for root, _dirs, filenames in walk_project(game_root, game_real):
         for fname in sorted(filenames):
             if not fname.endswith(".rpy"):
                 continue

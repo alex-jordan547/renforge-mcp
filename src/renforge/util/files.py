@@ -1061,22 +1061,34 @@ def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tu
     except (OSError, RuntimeError):
         return
     real_of = {os.fspath(top): top_real}
-    seen: set[Path] = {top_real}
+    # Every folder walked, with each of its ancestors up to the tree: a link
+    # whose target is in it would walk a folder again (a loop).
+    covered: set[Path] = set()
+    _cover(top_real, tree_real, covered)
     for current, dirs, filenames in os.walk(top, followlinks=True):
         current_real = real_of.pop(current, None)
         kept = []
         for name in dirs:
             child = os.path.join(current, name)
-            real = _folder_real(Path(child), current_real, tree_real, seen)
+            real = _folder_real(Path(child), current_real, tree_real, covered)
             if real is not None:
-                seen.add(real)
+                _cover(real, tree_real, covered)
                 real_of[child] = real
                 kept.append(name)
         dirs[:] = kept
         yield current, dirs, filenames
 
 
-def _folder_real(path: Path, parent_real: Path | None, tree: Path, seen: set[Path]) -> Path | None:
+def _cover(folder: Path, tree: Path, covered: set[Path]) -> None:
+    """Add *folder* and its ancestors up to *tree* to *covered*, stopping at one already there."""
+    while folder not in covered:
+        covered.add(folder)
+        if folder == tree or folder.parent == folder or not folder.is_relative_to(tree):
+            return
+        folder = folder.parent
+
+
+def _folder_real(path: Path, parent_real: Path | None, tree: Path, covered: set[Path]) -> Path | None:
     """Where the folder *path* really is, or None when the walk must not enter it."""
     try:
         linked = is_link(path)
@@ -1088,7 +1100,7 @@ def _folder_real(path: Path, parent_real: Path | None, tree: Path, seen: set[Pat
     if not resolves_inside(path, tree):
         return None
     # A link back to a folder already walked, or to one of its ancestors, is a loop.
-    if linked and any(folder.is_relative_to(real) for folder in seen):
+    if linked and real in covered:
         return None
     return real
 
