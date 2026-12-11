@@ -919,6 +919,13 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
         ("/api/select-choice", {"index": "1"}, "select_choice_invalid"),
         ("/api/select-choice", {"text": ""}, "select_choice_invalid"),
         ("/api/live/control", {"action": "advnace"}, "live_action_invalid"),
+        # Shapes /api/warp and /api/screenshot used to coerce.
+        ("/api/warp", {"target": "start", "display": None}, "launch_display_invalid"),
+        ("/api/warp", {"target": "start", "timeout": "30"}, "launch_timeout_invalid"),
+        ("/api/screenshot", {"width": "680"}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": 680.0}, "screenshot_size_invalid"),
+        ("/api/eval", {"expr": "   "}, "eval_expr_invalid"),
+        ("/api/select-choice", {"text": "   "}, "select_choice_invalid"),
     ],
 )
 def test_dashboard_rejects_malformed_requests_before_acting(
@@ -927,10 +934,14 @@ def test_dashboard_rejects_malformed_requests_before_acting(
     import renforge.ui.server as server
 
     project = _project_root(tmp_path)
+    def _must_not_run(name: str):
+        def _fail(*_args, **_kwargs):
+            raise AssertionError(f"{name} called")
+
+        return _fail
+
     for name in ("launch_game", "eval_expr", "set_var", "screenshot_png", "select_choice", "control"):
-        monkeypatch.setattr(
-            server.live, name, lambda *_a, _n=name, **_k: (_ for _ in ()).throw(AssertionError(f"{_n} called"))
-        )
+        monkeypatch.setattr(server.live, name, _must_not_run(name))
     client = TestClient(create_ui_app(project, ui_token="token"))
 
     response = client.post(f"{route}?token=token", json=body)
@@ -939,18 +950,71 @@ def test_dashboard_rejects_malformed_requests_before_acting(
     assert response.json()["error_code"] == code
 
 
-@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
-def test_api_live_launch_treats_an_empty_warp_as_none(tmp_path: Path, monkeypatch) -> None:
-    import renforge.ui.server as server
-
-    seen = {}
-
+def _recording_launch(seen: dict):
     def fake_launch(project_path: str, **kwargs):
         seen.update(kwargs)
         return {"ok": True, "ready": True, "already_running": True}
 
-    monkeypatch.setattr(server.live, "launch_game", fake_launch)
+    return fake_launch
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_live_launch_treats_an_empty_warp_as_none(tmp_path: Path, monkeypatch) -> None:
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
     client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
-    client.post("/api/live/launch?token=token", json={"warp": "", "timeout": 0})
+
+    response = client.post("/api/live/launch?token=token", json={"warp": ""})
+
+    assert response.status_code == 200
     assert seen["warp"] is None
-    assert seen.get("timeout") is None
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("timeout", [0, -5])
+def test_api_live_launch_treats_zero_or_negative_timeout_as_default(
+    tmp_path: Path, monkeypatch, timeout: int
+) -> None:
+    # As for renforge_launch: zero or less means the launcher's own deadline.
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post("/api/live/launch?token=token", json={"timeout": timeout})
+
+    assert response.status_code == 200
+    assert "timeout" in seen and seen["timeout"] is None
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_warp_forwards_valid_launch_options_unchanged(tmp_path: Path, monkeypatch) -> None:
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post(
+        "/api/warp?token=token",
+        json={
+            "target": "start",
+            "version": "8.3.0",
+            "display": "xvfb",
+            "audio": "dummy",
+            "cleanup_on_stop": False,
+            "timeout": 30,
+        },
+    )
+
+    assert response.status_code == 200
+    assert {k: seen[k] for k in ("version", "display", "audio", "cleanup_on_stop", "timeout")} == {
+        "version": "8.3.0",
+        "display": "xvfb",
+        "audio": "dummy",
+        "cleanup_on_stop": False,
+        "timeout": 30.0,
+    }
