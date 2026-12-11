@@ -997,14 +997,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         width = payload.get("width", 0)
         height = payload.get("height", 0)
         for field, value in (("width", width), ("height", height)):
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 return error_response(
                     code="screenshot_size_invalid",
                     error=f"{field} must be a non-negative integer",
                     status_code=400,
                     details={field: value},
                 )
-        width, height = width or 0, height or 0
         try:
             png = live.screenshot_png(str(runtime.root), width=width, height=height)
         except Exception:

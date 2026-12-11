@@ -949,6 +949,8 @@ def test_a_timeout_json_cannot_carry_is_refused_not_a_server_error(tmp_path: Pat
         ("/api/warp", {"target": "start", "timeout": "30"}, "launch_timeout_invalid"),
         ("/api/screenshot", {"width": "680"}, "screenshot_size_invalid"),
         ("/api/screenshot", {"width": 680.0}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": None}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": 680, "height": None}, "screenshot_size_invalid"),
         ("/api/eval", {"expr": "   "}, "eval_expr_invalid"),
         ("/api/select-choice", {"text": "   "}, "select_choice_invalid"),
     ],

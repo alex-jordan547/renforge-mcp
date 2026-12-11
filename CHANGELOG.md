@@ -23,7 +23,7 @@ versioning.
   `/api/screenshot` no longer coerce their input: they refuse a `null`,
   empty or non-string `version`/`display`/`audio`, a non-boolean
   `cleanup_on_stop` (`"false"` became true), a numeric-string `timeout`,
-  and a string, float or boolean size, with the same checks as
+  and a `null`, string, float or boolean size, with the same checks as
   `/api/live/launch`. A launch `timeout` of zero or less means the default
   deadline, as for `renforge_launch`, and `{"warp": ""}` on
   `/api/live/launch` no longer restarts the running game.
