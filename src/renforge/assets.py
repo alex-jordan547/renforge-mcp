@@ -10,10 +10,11 @@ stays the source of truth via ``lint``.
 from __future__ import annotations
 
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
-from .util.files import game_scan_root, read_project_text, walk_project
+from .util.files import game_scan_root, read_project_text, scan_stat, walk_project
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tga", ".bmp"}
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".mp2", ".wma"}
@@ -67,8 +68,12 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:
-                rel = (Path(root) / name).relative_to(game).as_posix()
-                disk_files.append(rel)
+                path = Path(root) / name
+                # A link counts only as the scans follow it: to a file inside game/.
+                stats = scan_stat(path, game_real, suffix=None)
+                if stats is None or not stat.S_ISREG(stats.st_mode):
+                    continue
+                disk_files.append(path.relative_to(game).as_posix())
     disk_files.sort()
     result["asset_files"] = disk_files
 

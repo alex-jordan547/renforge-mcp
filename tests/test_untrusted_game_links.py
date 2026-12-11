@@ -546,3 +546,22 @@ def test_a_game_folder_linked_to_the_project_root_or_renforge_state_is_refused(t
     assert parse_save_directory(root) is None
     for path in (state_file, "notes.rpy"):
         assert resolve_game_file_path(root, f"game/{path}")["ok"] is False, path
+
+
+@needs_symlinks
+def test_assets_list_a_linked_file_only_when_the_scans_would_follow_it(tmp_path: Path) -> None:
+    """A link out of game/, a dangling link and a loop are not assets; a link inside game/ is."""
+    root = tmp_path / "project"
+    game = _game(root)
+    outside = _outside_tree(tmp_path / "outside")
+    (game / "real.png").write_bytes(b"")
+    (game / "alias.png").symlink_to(game / "real.png")
+    (game / "leak.png").symlink_to(outside / f"{SECRET}.png")
+    (game / "gone.png").symlink_to(game / "nope.png")
+    (game / "loop1.png").symlink_to(game / "loop2.png")
+    (game / "loop2.png").symlink_to(game / "loop1.png")
+    (game / "script.rpy").write_text('label start:\n    play sound "gone.png"\n', encoding="utf-8")
+
+    result = analyze_assets(root)
+    assert result["asset_files"] == ["alias.png", "real.png"]
+    assert result["missing_files"] == ["gone.png"]
