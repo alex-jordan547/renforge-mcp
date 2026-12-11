@@ -53,6 +53,9 @@ def languages(project_path: str) -> dict[str, Any]:
 
 
 def translation_stats(project_path: str, language: str, version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err
@@ -60,6 +63,9 @@ def translation_stats(project_path: str, language: str, version: str = "stable")
 
 
 def generate_translations(project_path: str, language: str, version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err
@@ -67,6 +73,9 @@ def generate_translations(project_path: str, language: str, version: str = "stab
 
 
 def export_dialogue(project_path: str, language: str = "None", version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err

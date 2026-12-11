@@ -129,6 +129,8 @@ def test_ui_translation_stats_requires_language(tmp_path: Path) -> None:
 @pytest.mark.parametrize("route", ["/api/translation-strings", "/api/translation-stats"])
 def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path, monkeypatch, route: str) -> None:
     import renforge.ui.server as server
+    from renforge.translation import invalid_language
+
 
     monkeypatch.setattr(
         server.project_ops, "translation_stats", lambda *_a, **_k: pytest.fail("Ren'Py must not run")
@@ -137,6 +139,8 @@ def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path,
     response = client.get(route, params={"token": "token", "language": "../.."})
     assert response.status_code == 400
     assert response.json()["error_code"] == "translation_language_invalid"
+    # The same wording as the MCP tools' LANGUAGE_INVALID.
+    assert response.json()["error"] == invalid_language("../..")["error"]
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")

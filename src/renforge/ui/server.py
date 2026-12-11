@@ -559,11 +559,12 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"parameter": "language"},
             )
-        if invalid_language(language):
+        refused = invalid_language(language)
+        if refused:
             # It names a folder under game/tl; "/" or ".." would leave it.
             return language, error_response(
                 code="translation_language_invalid",
-                error="language must be a Ren'Py language name",
+                error=refused["error"],
                 status_code=400,
                 details={"language": language},
             )
