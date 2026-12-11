@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import inspect
+import keyword
 import math
 import os
 import threading
@@ -2282,10 +2283,18 @@ def get_var(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: {"ok": True, "value": c.get_var(name)})
 
 
+def is_variable_name(name: Any) -> bool:
+    """True for a name game code can read as a store variable.
+
+    The bridge setattr()s any string on the store, so "a.b" or "class" would
+    be written under that literal name and change nothing the game reads.
+    """
+    return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+
+
 def set_var(project_path: str, name: str, value: Any) -> dict:
-    # The bridge setattr()s the name on the store, so any string "works".
-    if not isinstance(name, str) or not name.isidentifier():
-        return {"ok": False, "error": "name must be a Python identifier", "name": name}
+    if not is_variable_name(name):
+        return {"ok": False, "error": "name must be a Python identifier that is not a keyword", "name": name}
     return _with_client(project_path, lambda c: c.set_var(name, value))
 
 

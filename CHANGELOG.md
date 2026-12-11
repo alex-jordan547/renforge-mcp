@@ -16,7 +16,7 @@ versioning.
   out-of-range launch `timeout` (a huge integer was a 500), an unknown
   `display`/`audio` (a typo fetched the SDK before failing), a missing,
   blank or whitespace-only `expr`, a set-var `name` that is not a Python
-  identifier, a screenshot size that is not a non-negative integer, a
+  identifier or is a keyword, a screenshot size that is not a non-negative integer, a
   choice `index` that is not a non-negative integer or a blank choice
   `text` alone (which matched every choice; beside a valid `index` it is
   ignored), and an unknown control action. `/api/warp` and
@@ -27,8 +27,9 @@ versioning.
   `/api/live/launch`. A launch `timeout` of zero or less means the default
   deadline, as for `renforge_launch`, and `{"warp": ""}` on
   `/api/live/launch` no longer restarts the running game.
-- `renforge_set_var` refuses a name that is not a Python identifier. The
-  bridge stored `""` or a dotted name under that literal name, changed
+- `renforge_set_var` refuses a name that is not a Python identifier or is
+  a keyword. The bridge stored `""`, a dotted name or `class` under that
+  literal name, changed
   nothing the game reads, and reported success. A scenario `set` step now
   fails when the write is refused, and an `advance` step fails on a count
   outside its schema (`"3"`, `0`, `2.9`) instead of advancing once.

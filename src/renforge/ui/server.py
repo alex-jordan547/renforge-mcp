@@ -981,10 +981,10 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
         name = payload.get("name")
-        if not isinstance(name, str) or not name.isidentifier():
+        if not live.is_variable_name(name):
             return error_response(
                 code="set_var_name_invalid",
-                error="name must be a Python identifier",
+                error="name must be a Python identifier that is not a keyword",
                 status_code=400,
                 details={"name": name},
             )

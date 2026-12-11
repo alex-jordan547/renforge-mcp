@@ -177,6 +177,8 @@ def test_set_var_refuses_a_name_the_store_cannot_hold(monkeypatch, tmp_path):
     # The bridge setattr()s the name on the store: "" or "a.b" would be
     # stored under that literal name and change nothing the game reads.
     monkeypatch.setattr(live, "_with_client", lambda path, handler: {"ok": True})
-    for bad in ("", "a.b", "1x", None):
+    for bad in ("", "a.b", "1x", None, "class", "None", "lambda"):
         assert live.set_var(str(tmp_path), bad, 1)["ok"] is False, bad
-    assert live.set_var(str(tmp_path), "gold", 1)["ok"] is True
+    # Soft keywords are ordinary names in an expression.
+    for good in ("gold", "match", "type", "_"):
+        assert live.set_var(str(tmp_path), good, 1)["ok"] is True, good

@@ -114,7 +114,7 @@
     "screenshot_failed": "Screenshot failed",
     "screenshot_size_invalid": "Screenshot size must be a non-negative whole number",
     "select_choice_invalid": "Choice needs non-empty text or an index",
-    "set_var_name_invalid": "Variable name must be a Python identifier",
+    "set_var_name_invalid": "Variable name must be a Python identifier that is not a keyword",
     "story_map_failed": "Story map failed",
     "story_map_root_missing": "Story map root missing",
     "timeline_limit_invalid": "Timeline limit invalid",

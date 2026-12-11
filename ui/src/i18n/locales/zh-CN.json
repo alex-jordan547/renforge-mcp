@@ -114,7 +114,7 @@
     "screenshot_failed": "截图失败",
     "screenshot_size_invalid": "截图尺寸必须是非负整数",
     "select_choice_invalid": "选项需要非空文本或索引",
-    "set_var_name_invalid": "变量名必须是 Python 标识符",
+    "set_var_name_invalid": "变量名必须是 Python 标识符，且不能是关键字",
     "story_map_failed": "故事节点图加载失败",
     "story_map_root_missing": "故事节点图根目录缺失",
     "timeline_limit_invalid": "时间线限制无效",

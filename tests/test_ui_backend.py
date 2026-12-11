@@ -937,6 +937,8 @@ def test_a_timeout_json_cannot_carry_is_refused_not_a_server_error(tmp_path: Pat
         ("/api/eval", {"expr": None}, "eval_expr_invalid"),
         ("/api/set-var", {"value": 1}, "set_var_name_invalid"),
         ("/api/set-var", {"name": "a.b", "value": 1}, "set_var_name_invalid"),
+        # A keyword is an identifier no game code can read as a variable.
+        ("/api/set-var", {"name": "class", "value": 1}, "set_var_name_invalid"),
         ("/api/screenshot", {"width": True}, "screenshot_size_invalid"),
         ("/api/screenshot", {"height": -5}, "screenshot_size_invalid"),
         ("/api/select-choice", {"index": "1"}, "select_choice_invalid"),
