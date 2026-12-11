@@ -280,6 +280,8 @@ class ShadowLintResult:
     files: int = 0
     bytes: int = 0
     placeholders: int = 0
+    # Placeholders that copy mode would replace: not those in linked directories.
+    media_placeholders: int = 0
     limits: dict[str, int] = field(default_factory=dict)
     largest: dict[str, Any] | None = None
     skipped_links: tuple[dict[str, str], ...] = ()
@@ -1067,6 +1069,11 @@ def validate_shadow_project(
             _remove_shadow_after_failure(shadow_root, exc)
         raise
 
+    linked_prefixes = tuple(
+        f"{item['path']}/"
+        for item in plan.skipped_links
+        if item["reason"] == "linked_directory_assets_placeholders"
+    )
     result = replace(
         lint_result,
         ok=lint_result.ok and plan.complete,
@@ -1075,6 +1082,11 @@ def validate_shadow_project(
         files=file_count,
         bytes=byte_count,
         placeholders=sum(1 for entry in plan.entries if entry.placeholder),
+        media_placeholders=sum(
+            1
+            for entry in plan.entries
+            if entry.placeholder and not entry.relative_path.startswith(linked_prefixes)
+        ),
         limits={
             "max_files": limits.max_files,
             "max_bytes": limits.max_bytes,
@@ -1100,6 +1112,7 @@ def validate_shadow_project(
                 "complete": result.complete,
                 "degraded": result.degraded,
                 "placeholders": result.placeholders,
+                "media_placeholders": result.media_placeholders,
                 "skipped_links": [dict(item) for item in result.skipped_links],
             }
             raise

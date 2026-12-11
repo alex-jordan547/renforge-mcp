@@ -603,8 +603,9 @@ a faithful shadow: media bytes are then copied and count toward the byte quota.
 The result reports `placeholders`, the number of files materialized by name
 only. Lint runs the project's `init` code before it checks anything, so a
 project whose `init` code reads an image or font can fail in the shadow and not
-in the game; a failed result with placeholders therefore carries a `hint`
-naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is already set. Override
+in the game; a failed result with media placeholders therefore carries a
+`hint` naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is already set or
+every placeholder is in a linked directory, which copy mode does not reach. Override
 the limits with positive integers in the server's environment, for example by
 exporting them in the shell that then runs `renforge serve` (or in the MCP
 client's `env` for the server):

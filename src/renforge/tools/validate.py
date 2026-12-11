@@ -131,13 +131,13 @@ def _clean_tree_exclusions(project_root: Path) -> tuple[set[str], tuple[str, ...
     return names, _ARTIFACT_PREFIXES
 
 
-def _placeholder_hint(ok: bool, placeholders: int) -> str | None:
-    if not placeholders or ok or resolve_shadow_media_mode() == "copy":
+def _placeholder_hint(ok: bool, placeholders: int, media_placeholders: int) -> str | None:
+    if not media_placeholders or ok or resolve_shadow_media_mode() == "copy":
         return None
     # Lint runs the project's init code first, and a placeholder is an
     # empty file: a failure may come from that, not from the project.
-    # In copy mode only linked-directory placeholders remain, which the
-    # hint's remedy does not reach.
+    # Copy mode does not reach linked-directory placeholders, so the hint
+    # is given only when some project media was a placeholder.
     return (
         f"{placeholders} file(s) in the shadow were zero-byte placeholders. If the failure "
         "comes from init code that reads media bytes, start the server with "
@@ -170,7 +170,7 @@ def _result_payload(
         "stdout": result.stdout,
         "stderr": result.stderr,
     }
-    hint = _placeholder_hint(result.ok, result.placeholders)
+    hint = _placeholder_hint(result.ok, result.placeholders, result.media_placeholders)
     if hint:
         payload["hint"] = hint
     if keep_shadow:
@@ -246,7 +246,11 @@ def validate_project(
         lint = exc.details.get("lint")
         if isinstance(lint, dict):
             # Cleanup failed after lint finished: the verdict is in details.
-            hint = _placeholder_hint(bool(lint.get("ok")), int(lint.get("placeholders") or 0))
+            hint = _placeholder_hint(
+                bool(lint.get("ok")),
+                int(lint.get("placeholders") or 0),
+                int(lint.get("media_placeholders") or 0),
+            )
             if hint:
                 payload["hint"] = hint
         shadow_path = shadow_root if shadow_root is not None else None

@@ -382,6 +382,47 @@ def test_validate_cleanup_failure_after_a_failed_lint_still_gives_the_hint(
     assert "RENFORGE_SHADOW_MEDIA=copy" in failed["hint"]
 
 
+def test_validate_hint_is_not_given_when_only_linked_files_are_placeholders(
+    monkeypatch, tmp_path
+) -> None:
+    """Copy mode cannot replace linked-directory placeholders, so it is not suggested."""
+    import os
+
+    import pytest
+
+    import renforge.editor.shadow as shadow
+    import renforge.tools.validate as validate_tool
+    from renforge.editor.exceptions import EditorError
+    from renforge.sdk import RenpySdk
+
+    project = _validate_project(tmp_path)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "bg.png").write_bytes(b"x" * 100)
+    try:
+        os.symlink(assets, project / "game" / "images", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory links are unavailable")
+    sdk_root = tmp_path / "sdk"
+    sdk_root.mkdir()
+    (sdk_root / "renpy.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    sdk = RenpySdk(version="8.5.3", root=sdk_root)
+    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.delenv("RENFORGE_SHADOW_MEDIA", raising=False)
+
+    failed = validate_tool.validate_project(str(project))
+    assert failed["ok"] is False and failed["placeholders"] == 1
+    assert "hint" not in failed
+
+    def _cleanup(_root: Path) -> None:
+        raise EditorError("SHADOW_CLEANUP_FAILED", "could not remove the validation shadow project")
+
+    monkeypatch.setattr(shadow, "remove_shadow_project", _cleanup)
+    cleanup_failed = validate_tool.validate_project(str(project))
+    assert cleanup_failed["details"]["lint"]["placeholders"] == 1
+    assert "hint" not in cleanup_failed
+
+
 def test_validate_hint_is_not_given_when_media_is_already_copied(monkeypatch) -> None:
     """In copy mode only linked-directory placeholders remain, and copy cannot reach them."""
     from renforge.editor.shadow import ShadowLintResult

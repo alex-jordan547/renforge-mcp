@@ -2292,6 +2292,7 @@ def test_shadow_cleanup_failure_carries_the_finished_lint_verdict(
         "complete": True,
         "degraded": False,
         "placeholders": 0,
+        "media_placeholders": 0,
         "skipped_links": [],
     }
 

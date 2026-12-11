@@ -9,8 +9,8 @@ versioning.
 
 ### Changed
 
-- A failed `renforge_validate` that used zero-byte media placeholders carries
-  a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- A failed `renforge_validate` that used zero-byte placeholders for project
+  media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 
 ### Fixed
 
