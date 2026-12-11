@@ -37,6 +37,9 @@ versioning.
   ordinary folders. The scans also list only names ending in lower-case
   `.rpy`, as Ren'Py loads them (pathlib's glob matched `Other.RPY` on
   Windows).
+- The dashboard story map is rebuilt when `game/`, or a script link in it,
+  is pointed at other files of the same size and modification time; it
+  showed the previous scripts and labels.
 - A `save` or `load` slot that is a path rather than a slot name (absolute,
   with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
   `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with

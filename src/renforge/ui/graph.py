@@ -103,7 +103,7 @@ def resolve_game_file_path(
 
 def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
     game_root = project_root / "game"
-    entries: list[tuple[str, int, int]] = []
+    entries: list[tuple[str, int, int, int, int]] = []
     # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
     game_real = game_scan_root(game_root, project_root)
     if game_root.exists() and game_real is not None:
@@ -116,7 +116,9 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
                 relative = str(file_path.relative_to(project_root))
             except ValueError:
                 continue
-            entries.append((relative, stats.st_mtime_ns, stats.st_size))
+            # The file's identity too: a link (or game/ itself) moved to another
+            # file with the same size and time must not reuse the cached map.
+            entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
     autopilot = project_root / ".renforge" / "autopilot.json"
     try:

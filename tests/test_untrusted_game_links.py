@@ -583,3 +583,38 @@ def test_assets_list_a_linked_file_only_when_the_scans_would_follow_it(tmp_path:
     result = analyze_assets(root)
     assert result["asset_files"] == ["alias.png", "real.png"]
     assert result["missing_files"] == ["gone.png"]
+
+
+def test_the_story_map_signature_changes_when_a_game_link_is_retargeted(tmp_path: Path) -> None:
+    """Same names, sizes and times behind a game/ link moved to another folder: the cached map is stale."""
+    root = tmp_path / "project"
+    for folder, label in (("first", "aaa"), ("second", "bbb")):
+        (root / folder).mkdir(parents=True)
+        script = root / folder / "script.rpy"
+        script.write_text(f"label {label}:\n    return\n", encoding="utf-8")
+        os.utime(script, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    _link_folder(root / "game", root / "first")
+    before = _story_map_signature(root)
+
+    if sys.platform == "win32":
+        os.rmdir(root / "game")  # removes the junction, not its target
+    else:
+        (root / "game").unlink()
+    _link_folder(root / "game", root / "second")
+    assert _story_map_signature(root) != before
+
+
+@needs_symlinks
+def test_the_story_map_signature_changes_when_a_script_link_is_retargeted(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    for name, label in (("a.rpy", "aaa"), ("b.rpy", "bbb")):
+        (game / "lib").mkdir(exist_ok=True)
+        (game / "lib" / name).write_text(f"label {label}:\n    return\n", encoding="utf-8")
+        os.utime(game / "lib" / name, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    (game / "common.rpy").symlink_to(game / "lib" / "a.rpy")
+    before = _story_map_signature(root)
+
+    (game / "common.rpy").unlink()
+    (game / "common.rpy").symlink_to(game / "lib" / "b.rpy")
+    assert _story_map_signature(root) != before
