@@ -144,15 +144,15 @@ def find_references(
     occurrences: list[dict[str, Any]] = []
     # A game/ link that leads out of the project would search another tree.
     if game.is_dir() and resolves_inside(game, root):
-        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game, root) for name in names)
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game) for name in names)
         for path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             relative = path.relative_to(root).as_posix()
             if file_glob and not fnmatch(relative, file_glob):
                 continue
             triple_quote: str | None = None
             try:
-                # Refuses a link that leads out of the project: its lines would be returned.
-                lines = read_project_text(path, root, errors="replace").splitlines()
+                # Refuses a link that leads out of game/ or to a non-script: its lines would be returned.
+                lines = read_project_text(path, game, errors="replace").splitlines()
             except OSError:
                 continue
             for line_number, line in enumerate(lines, start=1):

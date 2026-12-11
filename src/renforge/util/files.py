@@ -928,14 +928,10 @@ def _component_is_link(path: Path) -> bool:
     return _is_symlink(path)
 
 
-# Windows name-surrogate reparse tags that redirect to another tree. The
-# stat constants exist only on Windows builds of Python.
-_LINK_REPARSE_TAGS: frozenset[int] = frozenset(
-    {
-        getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
-        getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
-    }
-)
+# A Windows reparse tag with this bit is a name surrogate: it redirects to
+# another file or folder (symlinks, junctions and the like). Cloud-file
+# placeholders and deduplicated files lack it.
+_REPARSE_TAG_NAME_SURROGATE: int = 0x20000000
 
 
 def _windows() -> bool:
@@ -947,7 +943,7 @@ def _lstat(path: Path) -> os.stat_result:
 
 
 def is_link(path: Path) -> bool:
-    """True when *path* itself is a symlink or, on Windows, a directory junction.
+    """True when *path* itself is a symlink or, on Windows, a junction or other name-surrogate reparse point.
 
     Only these redirect to another tree. Other Windows reparse points, such
     as cloud-file placeholders (OneDrive Files On-Demand) or deduplicated
@@ -964,70 +960,82 @@ def is_link(path: Path) -> bool:
     if not _windows() or not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
         return False
     tag = getattr(st, "st_reparse_tag", 0)
-    return not tag or tag in _LINK_REPARSE_TAGS
+    return not tag or bool(tag & _REPARSE_TAG_NAME_SURROGATE)
 
 
-def stays_inside(path: Path, root: Path) -> bool:
-    """Whether a project scan may read *path*: it is not a link, or it is one that resolves inside *root*.
+SCRIPT_SUFFIX: str = ".rpy"
 
-    Ren'Py reads a linked script or folder under ``game/`` wherever it
-    points. A game folder is untrusted, so a scan follows a link only when
-    it stays inside the project; one that leads out, or whose link state
-    cannot be read, is not followed.
+
+def stays_inside(path: Path, tree: Path, *, suffix: str | None = None) -> bool:
+    """Whether a scan of *tree* may follow *path*.
+
+    *path* must resolve inside *tree* (a scan's ``game/`` folder), whatever
+    links it passes through; a path that is itself a link to a file must
+    also lead to a name ending in *suffix* when one is given. A game folder
+    is untrusted: a link in it must not make a scan read RenForge's own
+    state, another project file, or anything else on the machine. A path
+    whose link state or target cannot be read is not followed.
     """
     try:
-        return not is_link(path) or resolves_inside(path, root)
-    except OSError:
+        if not resolves_inside(path, tree):
+            return False
+        if suffix is None or not is_link(path):
+            return True
+        return Path(path).resolve().name.endswith(suffix)
+    except (OSError, RuntimeError):
         return False
 
 
-def read_project_text(path: Path, root: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
-    """Read a project file as text, following a link only when it stays inside *root*.
+def read_project_text(
+    path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
+) -> str:
+    """Read a file found by a scan of *tree* as text, following links only as :func:`stays_inside` allows.
 
-    Raises ``OSError`` for a link that leads out of the project (or cannot
-    be inspected) and for anything that is not a regular file.
+    Raises ``OSError`` for a path that leads out of *tree*, a link to a name
+    without *suffix*, and anything that is not a regular file.
     """
-    target = Path(path)
-    if is_link(target):
-        if not resolves_inside(target, root):
-            raise OSError(errno.EACCES, "link leads out of the project", str(target))
-        target = target.resolve()
-    return read_text_nofollow(target, encoding=encoding, errors=errors)
+    if not stays_inside(path, tree, suffix=suffix):
+        raise OSError(errno.EACCES, "path leads out of the scanned folder", str(path))
+    return read_text_nofollow(Path(path).resolve(), encoding=encoding, errors=errors)
 
 
-def walk_project(top: str | Path, root: str | Path) -> Iterator[tuple[str, list[str], list[str]]]:
-    """Walk ``top`` like :func:`os.walk`, entering a linked folder only when it stays inside ``root``.
+def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Walk ``top`` like :func:`os.walk`, entering a folder only when it resolves inside ``tree``.
 
-    Ren'Py enters a symlinked folder or junction under ``game/``
-    (``renpy.loader.walkdir`` uses ``DirEntry.is_dir()``), so one that leads
-    to another folder of the project is walked. One that leads out of
-    ``root``, or whose link state cannot be read (for example a POSIX
-    folder listed without search permission), is pruned. Pruning is done
-    here because ``os.walk`` and pathlib may enter a Windows junction,
-    depending on the Python version. A folder already walked is not entered
-    again through a link, nor an ancestor of one, so a link loop ends. ``top`` itself is walked as
-    given: a caller checks where it leads first, with
-    :func:`resolves_inside`. Files are listed as found: a caller reads one
-    with :func:`read_project_text`.
+    ``tree`` defaults to ``top``. Ren'Py enters a symlinked folder or
+    junction under ``game/`` (``renpy.loader.walkdir`` uses
+    ``DirEntry.is_dir()``), so a link that leads to another folder of the
+    scanned tree is walked. Every folder, linked or not, must resolve inside
+    ``tree``; one that does not, or whose link state cannot be read (for
+    example a POSIX folder listed without search permission), is pruned.
+    Pruning is done here because ``os.walk`` and pathlib may enter a
+    Windows junction, depending on the Python version. A folder already
+    walked is not entered again through a link, nor an ancestor of one, so
+    a link loop ends. ``top`` itself is walked as given: a caller checks
+    where it leads first, with :func:`resolves_inside`. Files are listed as
+    found: a caller reads one with :func:`read_project_text`.
     """
+    allowed = Path(top if tree is None else tree)
     seen: set[Path] = set()
     try:
         seen.add(Path(top).resolve())
     except (OSError, RuntimeError):
         pass
     for current, dirs, filenames in os.walk(top, followlinks=True):
-        dirs[:] = [name for name in dirs if _enter_folder(Path(current) / name, Path(root), seen)]
+        dirs[:] = [name for name in dirs if _enter_folder(Path(current) / name, allowed, seen)]
         yield current, dirs, filenames
 
 
-def _enter_folder(path: Path, root: Path, seen: set[Path]) -> bool:
+def _enter_folder(path: Path, tree: Path, seen: set[Path]) -> bool:
     try:
         linked = is_link(path)
         real = path.resolve()
     except (OSError, RuntimeError):
         return False  # fail closed: its link state or target cannot be read
+    if not resolves_inside(path, tree):
+        return False
     # A link back to a folder already walked, or to one of its ancestors, is a loop.
-    if linked and (any(folder.is_relative_to(real) for folder in seen) or not resolves_inside(path, root)):
+    if linked and any(folder.is_relative_to(real) for folder in seen):
         return False
     seen.add(real)
     return True

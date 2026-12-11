@@ -11,7 +11,7 @@ from ..navigation import resolve_warp_target
 from ..project import RenpyProject
 from ..sdk import get_or_install_sdk
 from ..scanner import scan_project
-from ..util.files import resolves_inside, stays_inside, walk_project
+from ..util.files import SCRIPT_SUFFIX, resolves_inside, stays_inside, walk_project
 
 
 _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -56,8 +56,8 @@ def resolve_game_file_path(
     elif normalized == "game":
         return {"ok": False, "error": "path is required to point to a file inside game/"}
 
-    # The path names a file under game/; links in it are followed only when
-    # they stay inside the project, the rule the project scans use.
+    # The path names a file under game/; links in it are followed only as
+    # the project scans follow them (util.files.stays_inside).
     candidate = Path(os.path.normpath(game_root / normalized))
     if not candidate.is_relative_to(game_root):
         return {"ok": False, "error": "path must be inside game/"}
@@ -65,7 +65,7 @@ def resolve_game_file_path(
         target = candidate.resolve()
     except (OSError, RuntimeError) as exc:
         return {"ok": False, "error": f"invalid path: {type(exc).__name__}: {exc}"}
-    if not target.is_relative_to(root):
+    if not resolves_inside(game_root, root) or not stays_inside(candidate, game_root, suffix=SCRIPT_SUFFIX):
         return {"ok": False, "error": "path must be inside game/"}
 
     if not target.is_file():
@@ -96,9 +96,9 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
     entries: list[tuple[str, int, int]] = []
     # A game/ link that leads out of the project would list another tree.
     if game_root.exists() and resolves_inside(game_root, project_root):
-        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root, project_root) for name in names)
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root) for name in names)
         for file_path in sorted(path for path in scripts if path.name.endswith(".rpy")):
-            if not stays_inside(file_path, project_root):
+            if not stays_inside(file_path, game_root, suffix=SCRIPT_SUFFIX):
                 continue
             try:
                 stats = file_path.stat()

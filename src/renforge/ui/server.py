@@ -28,7 +28,7 @@ from ..tools import project_ops
 from ..translation import invalid_language
 from ..lint import run_lint
 from ..save_isolation import STATE_MODE_TOKENS, launch_state_mode_error
-from ..util.files import resolves_inside, stays_inside, walk_project
+from ..util.files import SCRIPT_SUFFIX, resolves_inside, stays_inside, walk_project
 from .activity import read_recent_activity, tail_activity
 from .graph import build_story_map, resolve_game_file_path, resolve_warp_target
 from .errors import error_response
@@ -214,10 +214,10 @@ def _list_script_files(project_root: Path) -> dict[str, Any]:
     try:
         files = sorted(
             "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
-            for folder, _dirs, names in walk_project(game_root, project_root)
+            for folder, _dirs, names in walk_project(game_root)
             for name in names
             if name.endswith(".rpy")
-            and stays_inside(Path(folder) / name, project_root)
+            and stays_inside(Path(folder) / name, game_root, suffix=SCRIPT_SUFFIX)
             and (Path(folder) / name).is_file()
         )
     except OSError:

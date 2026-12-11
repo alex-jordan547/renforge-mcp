@@ -34,6 +34,7 @@ from .util.files import (
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     replace_file_at_nofollow,
+    SCRIPT_SUFFIX,
     resolves_inside,
     scan_directory_nofollow,
     stays_inside,
@@ -528,14 +529,14 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     """
     root = Path(project_root)
     game_dir = root / "game"
-    # A game/ or a script that links out of the project is not read, as in
-    # the project scans.
+    # A game/ that links out of the project, or a script that links out of
+    # game/, is not read, as in the project scans.
     if not game_dir.is_dir() or not resolves_inside(game_dir, root):
         return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
-        if not stays_inside(path, root):
+        if not stays_inside(path, game_dir, suffix=SCRIPT_SUFFIX):
             continue
         try:
             resolved = path.resolve()

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .util.files import read_project_text, resolves_inside, stays_inside, walk_project
+from .util.files import SCRIPT_SUFFIX, read_project_text, resolves_inside, stays_inside, walk_project
 
 
 LABEL_RE = re.compile(
@@ -86,7 +86,7 @@ def scan_project(project_path: str) -> Dict[str, Any]:
         # A game/ link that leads out of the project would scan another tree.
         return result
 
-    for root, _dirs, filenames in walk_project(game_root, project_root):
+    for root, _dirs, filenames in walk_project(game_root):
         for fname in sorted(filenames):
             if not fname.endswith(".rpy"):
                 continue
@@ -95,11 +95,11 @@ def scan_project(project_path: str) -> Dict[str, Any]:
             rel_file = _relative_path(project_root, file_path)
 
             try:
-                # Refuses a link that leads out of the project.
-                lines = io.StringIO(read_project_text(Path(file_path), Path(project_root), errors="replace")).readlines()
+                # Refuses a link that leads out of game/ or to a non-script.
+                lines = io.StringIO(read_project_text(Path(file_path), Path(game_root), errors="replace")).readlines()
             except Exception:
                 # Such a link is left out; any other unreadable file is listed empty.
-                if stays_inside(Path(file_path), Path(project_root)):
+                if stays_inside(Path(file_path), Path(game_root), suffix=SCRIPT_SUFFIX):
                     result["files"].append({"file": rel_file, "line_count": 0})
                 continue
 

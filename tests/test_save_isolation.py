@@ -741,12 +741,18 @@ def test_parse_save_directory_reads_no_link_that_leads_out_of_the_project(tmp_pa
     (outside / "options.rpy").write_text('define config.save_directory = "outside-1"\n', encoding="utf-8")
     project = tmp_path / "project"
     (project / "game").mkdir(parents=True)
-    (project / "shared.rpy").write_text('define config.save_directory = "inside-1"\n', encoding="utf-8")
+    (project / "shared.rpy").write_text('define config.save_directory = "shared-1"\n', encoding="utf-8")
 
     (project / "game" / "options.rpy").symlink_to(outside / "options.rpy")
-    assert parse_save_directory(project) is None
-    # A link that stays inside the project is read, as Ren'Py reads it.
+    # Inside the project but outside game/: not read either.
     (project / "game" / "shared.rpy").symlink_to(project / "shared.rpy")
+    assert parse_save_directory(project) is None
+    # A link to a script inside game/ is read, as Ren'Py reads it.
+    (project / "game" / "lib").mkdir()
+    (project / "game" / "lib" / "settings.rpy").write_text(
+        'define config.save_directory = "inside-1"\n', encoding="utf-8"
+    )
+    (project / "game" / "zz.rpy").symlink_to(project / "game" / "lib" / "settings.rpy")
     assert parse_save_directory(project) == "inside-1"
 
     linked = tmp_path / "linked"

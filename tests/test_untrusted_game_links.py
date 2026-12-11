@@ -125,6 +125,7 @@ def test_a_game_folder_linked_out_of_the_project_is_refused_by_every_scan(tmp_pa
     assert list_translation_strings(root, "french") == []
     assert list_languages(root) == []
     assert _list_script_files(root)["files"] == []
+    assert resolve_game_file_path(root, "game/script.rpy")["ok"] is False
     assert _story_map_signature(root)[0] == ()
 
 
@@ -192,37 +193,62 @@ def test_walk_project_prunes_a_folder_it_may_list_but_not_search(tmp_path: Path)
     assert "child" not in walked
 
 
-# Windows reparse tags: a symlink and a junction redirect; a cloud-file
-# placeholder (OneDrive Files On-Demand) and a deduplicated folder do not.
-@pytest.mark.parametrize(
-    ("tag", "entered"),
-    [(0x9000601A, True), (0x80000013, True), (0xA000000C, False), (0xA0000003, False), (0, False)],
-    ids=["cloud", "dedup", "symlink", "junction", "unreadable-tag"],
-)
-def test_walk_project_enters_a_windows_reparse_folder_unless_it_is_a_link(
-    tmp_path: Path, monkeypatch, tag: int, entered: bool
-) -> None:
-    root = tmp_path / "project"
-    game = _game(root)
-    (game / "synced").mkdir()
-    (game / "synced" / "chapter.rpy").write_text("label chapter:\n    return\n", encoding="utf-8")
-    real_lstat, real_inside = files._lstat, files.resolves_inside
+# Windows reparse tags: a name surrogate (symlink, junction, WSL symlink)
+# redirects; a cloud-file placeholder (OneDrive Files On-Demand), a
+# deduplicated file or an AF_UNIX socket does not. An unreadable tag counts
+# as a link.
+_REPARSE_TAGS = [
+    (0xA000000C, True),
+    (0xA0000003, True),
+    (0xA000001D, True),
+    (0, True),
+    (0x9000601A, False),
+    (0x80000013, False),
+    (0x80000023, False),
+]
+_REPARSE_IDS = ["symlink", "junction", "wsl-symlink", "unreadable-tag", "cloud", "dedup", "af-unix"]
+
+
+def _fake_reparse(monkeypatch, name: str, tag: int) -> None:
+    """Make util.files see the folder *name* as a Windows reparse point with *tag*."""
+    real_lstat = files._lstat
 
     def lstat(path):
         st = real_lstat(path)
-        if Path(path).name != "synced":
+        if Path(path).name != name:
             return st
         # FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
         return SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x410, st_reparse_tag=tag)
 
     monkeypatch.setattr(files, "_windows", lambda: True)
     monkeypatch.setattr(files, "_lstat", lstat)
-    # A link here stands for one that leads out of the project.
+
+
+@pytest.mark.parametrize(("tag", "link"), _REPARSE_TAGS, ids=_REPARSE_IDS)
+def test_is_link_counts_only_name_surrogate_reparse_points(tmp_path: Path, monkeypatch, tag: int, link: bool) -> None:
+    (tmp_path / "synced").mkdir()
+    _fake_reparse(monkeypatch, "synced", tag)
+    assert files.is_link(tmp_path / "synced") is link
+
+
+@pytest.mark.parametrize(("tag", "link"), _REPARSE_TAGS, ids=_REPARSE_IDS)
+def test_walk_project_scans_a_reparse_folder_that_stays_inside_and_prunes_one_that_leads_out(
+    tmp_path: Path, monkeypatch, tag: int, link: bool
+) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    for name in ("synced", "leaving"):
+        (game / name).mkdir()
+        (game / name / "chapter.rpy").write_text("label chapter:\n    return\n", encoding="utf-8")
+    _fake_reparse(monkeypatch, "synced", tag)
+    _fake_reparse(monkeypatch, "leaving", tag)
+    real_inside = files.resolves_inside
+    # "leaving" stands for a folder whose target lies outside game/.
     monkeypatch.setattr(
-        files, "resolves_inside", lambda path, root: Path(path).name != "synced" and real_inside(path, root)
+        files, "resolves_inside", lambda path, tree: Path(path).name != "leaving" and real_inside(path, tree)
     )
-    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(game, root)]
-    assert ("synced" in walked) is entered
+    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(game)]
+    assert "synced" in walked and "leaving" not in walked
 
 
 def _link_folder(link: Path, target: Path) -> None:
@@ -268,36 +294,53 @@ def test_a_language_folder_linked_out_of_the_project_is_not_read(tmp_path: Path)
     _assert_no_scan_reports(root, scripts=["game/script.rpy"])
 
 
-# --- links that stay inside the project -------------------------------------
+# --- links that stay inside game/ -------------------------------------------
 
 
 @needs_symlinks
-def test_links_that_stay_inside_the_project_are_scanned(tmp_path: Path) -> None:
-    """Ren'Py loads a linked script or folder wherever it points; inside the project, so do the scans."""
+def test_a_link_is_followed_only_to_a_script_inside_game(tmp_path: Path) -> None:
+    """Ren'Py loads a linked script wherever it points; the scans follow one only inside game/."""
     root = tmp_path / "project"
     game = _game(root)
-    (game / "script.rpy").write_text(
-        "label start:\n    jump common\n\nlabel later:\n    jump chapter_two\n", encoding="utf-8"
+    (game / "script.rpy").write_text("label start:\n    jump common\n", encoding="utf-8")
+    (game / "lib").mkdir()
+    (game / "lib" / "common_impl.rpy").write_text("label common:\n    return\n", encoding="utf-8")
+    (game / "common.rpy").symlink_to(Path("lib") / "common_impl.rpy")
+    # Not followed: RenForge's own state, another project file, a non-script in game/.
+    for folder, name in ((root / ".renforge", "state.rpy"), (root / "shared", "other.rpy"), (game / "lib", "notes.txt")):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"label leaked:\n    $ {SECRET} = 1\n    show {SECRET}\n", encoding="utf-8")
+    (game / "state.rpy").symlink_to(root / ".renforge" / "state.rpy")
+    # Nor a translation file or language folder that leads out of game/.
+    (game / "tl" / "french").mkdir(parents=True)
+    (root / ".renforge" / "tl.rpy").write_text(
+        f'translate french strings:\n    old "{SECRET}"\n    new "x"\n', encoding="utf-8"
     )
-    shared = root / "shared"
-    (shared / "chapters").mkdir(parents=True)
-    (shared / "common.rpy").write_text("label common:\n    return\n", encoding="utf-8")
-    (shared / "chapters" / "two.rpy").write_text("label chapter_two:\n    return\n", encoding="utf-8")
-    (game / "common.rpy").symlink_to(Path("..") / "shared" / "common.rpy")
-    (game / "chapters").symlink_to(shared / "chapters", target_is_directory=True)
-    # A link back to an ancestor is not walked again.
-    (game / "loop").symlink_to(root, target_is_directory=True)
-    scripts = ["game/chapters/two.rpy", "game/common.rpy", "game/script.rpy"]
+    (game / "tl" / "french" / "linked.rpy").symlink_to(root / ".renforge" / "tl.rpy")
+    (root / "shared" / "spanish").mkdir(parents=True)
+    (game / "tl" / "spanish").symlink_to(root / "shared" / "spanish", target_is_directory=True)
+    (game / "other.rpy").symlink_to(root / "shared" / "other.rpy")
+    (game / "notes.rpy").symlink_to(game / "lib" / "notes.txt")
+    # A link back to game/ or to the project root is not walked.
+    (game / "back").symlink_to(game, target_is_directory=True)
+    (game / "up").symlink_to(root, target_is_directory=True)
+    scripts = ["game/common.rpy", "game/lib/common_impl.rpy", "game/script.rpy"]
 
+    assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == ["french"]
     scanned = scan_project(str(root))
+    assert SECRET not in json.dumps(scanned) and "leaked" not in json.dumps(scanned)
     assert sorted(item["file"] for item in scanned["files"]) == scripts
     assert scanned["unresolved_targets"] == []
-    [definition] = [item for item in find_references(root, "common")["occurrences"] if item["file"] == "game/common.rpy"]
-    assert definition["line"] == 1
+    assert find_references(root, SECRET)["occurrences"] == []
+    assert {item["file"] for item in find_references(root, "common")["occurrences"]} == set(scripts)
+    assert SECRET not in json.dumps(analyze_assets(root))
     assert _list_script_files(root)["files"] == scripts
     assert sorted(Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]) == scripts
     for script in scripts:
         assert resolve_game_file_path(root, script)["ok"] is True, script
+    for script in ("game/state.rpy", "game/other.rpy", "game/notes.rpy"):
+        assert resolve_game_file_path(root, script)["ok"] is False, script
 
 
 # --- which names are scripts ------------------------------------------------

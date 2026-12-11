@@ -58,7 +58,7 @@ def list_languages(project_path: str | Path) -> list[str]:
     if not tl.is_dir() or not resolves_inside(tl, root):
         return []
     return sorted(
-        d.name for d in tl.iterdir() if d.name not in _RESERVED and stays_inside(d, root) and d.is_dir()
+        d.name for d in tl.iterdir() if d.name not in _RESERVED and stays_inside(d, root / "game") and d.is_dir()
     )
 
 
@@ -170,11 +170,11 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     )
     
     # scan for any .rpy files under the language directory
-    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_project(tl_dir, root) for name in names)
+    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_project(tl_dir, root / "game") for name in names)
     for rpy_file in sorted(path for path in rpy_files if path.name.endswith(".rpy")):
         try:
-            # Refuses a link that leads out of the project.
-            content = read_project_text(rpy_file, root)
+            # Refuses a link that leads out of game/ or to a non-script.
+            content = read_project_text(rpy_file, root / "game")
         except Exception:
             continue
             

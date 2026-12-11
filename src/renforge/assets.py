@@ -32,7 +32,7 @@ def _game_dir(project_path: str | Path) -> Path:
 
 
 def _iter_rpy(game: Path):
-    for root, _dirs, files in walk_project(game, game.parent):
+    for root, _dirs, files in walk_project(game):
         for name in files:
             if name.endswith(".rpy"):
                 yield Path(root) / name
@@ -63,7 +63,7 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
 
     # 1. Asset files on disk (relative to game/, posix-style).
     disk_files: list[str] = []
-    for root, _dirs, files in walk_project(game, game.parent):
+    for root, _dirs, files in walk_project(game):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:
                 rel = (Path(root) / name).relative_to(game).as_posix()
@@ -77,8 +77,8 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     shown_images: set[str] = set()
     for rpy in _iter_rpy(game):
         try:
-            # Refuses a link that leads out of the project.
-            text = read_project_text(rpy, game.parent, errors="replace")
+            # Refuses a link that leads out of game/ or to a non-script.
+            text = read_project_text(rpy, game, errors="replace")
         except OSError:
             continue
         for line in text.splitlines():
