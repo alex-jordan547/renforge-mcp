@@ -29,11 +29,11 @@ versioning.
   `/api/live/launch` no longer restarts the running game.
 - `renforge_set_var` refuses a name that is not a Python identifier or is
   a keyword. The bridge stored `""`, a dotted name or `class` under that
-  literal name, changed
-  nothing the game reads, and reported success. A scenario `set` step now
-  fails when the write is refused, and an `advance` step fails on a count
-  outside its schema (`"3"`, `0`, `2.9`) or an object with a key other
-  than `count` instead of advancing once.
+  literal name, changed nothing the game reads, and reported success. A
+  scenario `set` step now fails when a write is refused, and writes
+  nothing when any of its names is refused; an `advance` step fails on a
+  count outside its schema (`"3"`, `0`, `2.9`) or an object with a key
+  other than `count` instead of advancing once.
 - A launch with `display="none"` is refused with `DISPLAY_UNAVAILABLE` also
   when a running game would be reused; before, only a fresh launch refused
   it, and reuse reported success. The dashboard refuses it up front with
