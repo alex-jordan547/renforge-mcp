@@ -14,17 +14,17 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from renforge.assets import analyze_assets
 from renforge.scanner import scan_project
 from renforge.symbols import find_references
-from renforge.translation import list_translation_strings
-from renforge.ui.graph import _story_map_signature
+from renforge.translation import list_languages, list_translation_strings
+from renforge.ui.graph import _story_map_signature, resolve_game_file_path
 from renforge.ui.server import _list_script_files
 from renforge.util import files
-from renforge.util.files import PrivatePathError
 
 SECRET = "elsewhere_token"
 
@@ -84,6 +84,9 @@ def test_scans_skip_a_linked_script(tmp_path: Path) -> None:
     assert find_references(root, "visible")["pagination"]["returned"] == 1
     assert SECRET not in json.dumps(analyze_assets(root))
     assert SECRET not in json.dumps(list_translation_strings(root, "french"))
+    assert _list_script_files(root)["files"] == ["game/script.rpy"]
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == ["game/script.rpy"]
+    assert resolve_game_file_path(root, "game/notes.rpy")["ok"] is False
 
 
 # --- a game/ folder that is a link ------------------------------------------
@@ -120,6 +123,7 @@ def test_a_game_folder_linked_out_of_the_project_is_refused_by_every_scan(tmp_pa
     assert find_references(root, "start")["occurrences"] == []
     assert "error" in analyze_assets(root)
     assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == []
     assert _list_script_files(root)["files"] == []
     assert _story_map_signature(root)[0] == ()
 
@@ -129,47 +133,51 @@ def test_a_game_folder_linked_out_of_the_project_is_refused_by_every_scan(tmp_pa
 
 @pytest.fixture
 def junction_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Real folders named ``junction`` that util.files.is_link reports as links.
+    """Real folders named ``junction`` that util.files reports as links leading out of the project.
 
-    os.walk and pathlib already skip a POSIX symlinked folder, but a Windows
-    junction is not a symlink, so before walk_nofollow the scans read the tree
-    it points to. Marking the folders through is_link, the check that also
-    sees junctions, runs that case on every platform.
+    A Windows junction is not a symlink, and os.walk and pathlib may enter
+    one depending on the Python version. Marking real folders through
+    is_link and resolves_inside, the checks walk_project makes, runs that
+    case on every platform.
     """
     root = tmp_path / "project"
     game = _game(root)
     _outside_tree(game / "junction")
     _outside_tree(game / "tl" / "french" / "junction")
-    real = files.is_link
-    monkeypatch.setattr(files, "is_link", lambda path: Path(path).name == "junction" or real(path))
+    real_is_link, real_inside = files.is_link, files.resolves_inside
+    monkeypatch.setattr(files, "is_link", lambda path: Path(path).name == "junction" or real_is_link(path))
+    monkeypatch.setattr(
+        files, "resolves_inside", lambda path, root: Path(path).name != "junction" and real_inside(path, root)
+    )
     return root
 
 
-def test_walk_nofollow_prunes_linked_folders(junction_project: Path) -> None:
-    seen = [Path(root).name for root, _dirs, _files in files.walk_nofollow(junction_project / "game")]
+def test_walk_project_prunes_linked_folders_that_lead_out(junction_project: Path) -> None:
+    walked = files.walk_project(junction_project / "game", junction_project)
+    seen = [Path(folder).name for folder, _dirs, _files in walked]
     assert "junction" not in seen and "french" in seen
 
 
-def test_scans_do_not_walk_into_a_linked_folder(junction_project: Path) -> None:
+def test_scans_do_not_walk_into_a_linked_folder_that_leads_out(junction_project: Path) -> None:
     _assert_no_scan_reports(junction_project, scripts=["game/script.rpy"])
     assert not any("junction" in name for name in analyze_assets(junction_project)["asset_files"])
 
 
-def test_walk_nofollow_prunes_a_folder_whose_attributes_cannot_be_read(tmp_path: Path, monkeypatch) -> None:
+def test_walk_project_prunes_a_folder_whose_link_state_cannot_be_read(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "unreadable").mkdir()
     real = files.is_link
 
     def refuse(path):
         if Path(path).name == "unreadable":
-            raise PrivatePathError("PATH_UNVERIFIABLE", "cannot read attributes")
+            raise PermissionError("cannot read attributes")
         return real(path)
 
     monkeypatch.setattr(files, "is_link", refuse)
-    assert [dirs for _root, dirs, _files in files.walk_nofollow(tmp_path)] == [[]]
+    assert [dirs for _root, dirs, _files in files.walk_project(tmp_path, tmp_path)] == [[]]
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that root bypasses")
-def test_walk_nofollow_prunes_a_folder_it_may_list_but_not_search(tmp_path: Path) -> None:
+def test_walk_project_prunes_a_folder_it_may_list_but_not_search(tmp_path: Path) -> None:
     """Read without search permission: the child's name is listed but lstat fails; the walk goes on."""
     (tmp_path / "a_readable").mkdir()
     (tmp_path / "a_readable" / "kept.rpy").write_text("", encoding="utf-8")
@@ -177,11 +185,44 @@ def test_walk_nofollow_prunes_a_folder_it_may_list_but_not_search(tmp_path: Path
     (listed_only / "child").mkdir(parents=True)
     listed_only.chmod(0o600)
     try:
-        walked = {Path(root).name: sorted(names) for root, _dirs, names in files.walk_nofollow(tmp_path)}
+        walked = {Path(root).name: sorted(names) for root, _dirs, names in files.walk_project(tmp_path, tmp_path)}
     finally:
         listed_only.chmod(0o700)
     assert walked["a_readable"] == ["kept.rpy"]
     assert "child" not in walked
+
+
+# Windows reparse tags: a symlink and a junction redirect; a cloud-file
+# placeholder (OneDrive Files On-Demand) and a deduplicated folder do not.
+@pytest.mark.parametrize(
+    ("tag", "entered"),
+    [(0x9000601A, True), (0x80000013, True), (0xA000000C, False), (0xA0000003, False), (0, False)],
+    ids=["cloud", "dedup", "symlink", "junction", "unreadable-tag"],
+)
+def test_walk_project_enters_a_windows_reparse_folder_unless_it_is_a_link(
+    tmp_path: Path, monkeypatch, tag: int, entered: bool
+) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "synced").mkdir()
+    (game / "synced" / "chapter.rpy").write_text("label chapter:\n    return\n", encoding="utf-8")
+    real_lstat, real_inside = files._lstat, files.resolves_inside
+
+    def lstat(path):
+        st = real_lstat(path)
+        if Path(path).name != "synced":
+            return st
+        # FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
+        return SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x410, st_reparse_tag=tag)
+
+    monkeypatch.setattr(files, "_windows", lambda: True)
+    monkeypatch.setattr(files, "_lstat", lstat)
+    # A link here stands for one that leads out of the project.
+    monkeypatch.setattr(
+        files, "resolves_inside", lambda path, root: Path(path).name != "synced" and real_inside(path, root)
+    )
+    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(game, root)]
+    assert ("synced" in walked) is entered
 
 
 def _link_folder(link: Path, target: Path) -> None:
@@ -201,7 +242,7 @@ def _link_folder(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
-def test_scans_do_not_walk_into_a_real_linked_folder(tmp_path: Path) -> None:
+def test_scans_do_not_walk_into_a_real_linked_folder_that_leads_out(tmp_path: Path) -> None:
     """On Windows a real junction, on POSIX a real symlink, under game/ and game/tl/<language>/."""
     root = tmp_path / "project"
     game = _game(root)
@@ -211,9 +252,52 @@ def test_scans_do_not_walk_into_a_real_linked_folder(tmp_path: Path) -> None:
     _link_folder(game / "tl" / "french" / "junction", outside)
     assert files.is_link(game / "junction")
 
-    seen = [Path(folder).name for folder, _dirs, _names in files.walk_nofollow(game)]
+    seen = [Path(folder).name for folder, _dirs, _names in files.walk_project(game, root)]
     assert "junction" not in seen and "french" in seen
     _assert_no_scan_reports(root, scripts=["game/script.rpy"])
+
+
+def test_a_language_folder_linked_out_of_the_project_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "tl").mkdir()
+    _link_folder(game / "tl" / "french", _outside_tree(tmp_path / "outside"))
+
+    assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == []
+    _assert_no_scan_reports(root, scripts=["game/script.rpy"])
+
+
+# --- links that stay inside the project -------------------------------------
+
+
+@needs_symlinks
+def test_links_that_stay_inside_the_project_are_scanned(tmp_path: Path) -> None:
+    """Ren'Py loads a linked script or folder wherever it points; inside the project, so do the scans."""
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "script.rpy").write_text(
+        "label start:\n    jump common\n\nlabel later:\n    jump chapter_two\n", encoding="utf-8"
+    )
+    shared = root / "shared"
+    (shared / "chapters").mkdir(parents=True)
+    (shared / "common.rpy").write_text("label common:\n    return\n", encoding="utf-8")
+    (shared / "chapters" / "two.rpy").write_text("label chapter_two:\n    return\n", encoding="utf-8")
+    (game / "common.rpy").symlink_to(Path("..") / "shared" / "common.rpy")
+    (game / "chapters").symlink_to(shared / "chapters", target_is_directory=True)
+    # A link back to an ancestor is not walked again.
+    (game / "loop").symlink_to(root, target_is_directory=True)
+    scripts = ["game/chapters/two.rpy", "game/common.rpy", "game/script.rpy"]
+
+    scanned = scan_project(str(root))
+    assert sorted(item["file"] for item in scanned["files"]) == scripts
+    assert scanned["unresolved_targets"] == []
+    [definition] = [item for item in find_references(root, "common")["occurrences"] if item["file"] == "game/common.rpy"]
+    assert definition["line"] == 1
+    assert _list_script_files(root)["files"] == scripts
+    assert sorted(Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]) == scripts
+    for script in scripts:
+        assert resolve_game_file_path(root, script)["ok"] is True, script
 
 
 # --- which names are scripts ------------------------------------------------
