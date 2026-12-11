@@ -110,7 +110,24 @@ def game_scan_root(game: Path, project_root: Path) -> Path | None:
         return None
     if real == root or not real.is_relative_to(root) or real.is_relative_to(root / PROJECT_STATE_DIR):
         return None
+    # By identity too: on a case-insensitive volume (macOS) ``.RENFORGE`` is
+    # the state folder, yet not string-relative to ``.renforge``.
+    refused = {_folder_id(root), _folder_id(root / PROJECT_STATE_DIR)} - {None}
+    folder = real
+    while folder != root:
+        if _folder_id(folder) in refused:
+            return None
+        folder = folder.parent
     return real
+
+
+def _folder_id(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of *path*, or None when it is missing or has no file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
 
 
 def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:

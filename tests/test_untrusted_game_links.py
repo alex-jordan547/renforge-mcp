@@ -618,3 +618,25 @@ def test_the_story_map_signature_changes_when_a_script_link_is_retargeted(tmp_pa
     (game / "common.rpy").unlink()
     (game / "common.rpy").symlink_to(game / "lib" / "b.rpy")
     assert _story_map_signature(root) != before
+
+
+@pytest.mark.parametrize("spelled", [".RENFORGE", ".RenForge/game"])
+def test_a_game_folder_spelling_renforge_state_in_other_case_is_refused(
+    tmp_path: Path, monkeypatch, spelled: str
+) -> None:
+    """Stand-in for a case-insensitive volume (macOS, Windows): ``.RENFORGE`` is the state folder there.
+
+    The link target is spelled in other case, which resolves to a path that
+    is not string-relative to ``.renforge``; the folder's identity is checked.
+    """
+    root = tmp_path / "project"
+    (root / ".renforge" / "game").mkdir(parents=True)
+    _link_folder(root / "game", root.joinpath(*Path(spelled).parts))
+    real_id = files._folder_id
+
+    def id_ignoring_state_case(path: Path):
+        parts = [".renforge" if part.casefold() == ".renforge" else part for part in Path(path).parts]
+        return real_id(Path(*parts))
+
+    monkeypatch.setattr(files, "_folder_id", id_ignoring_state_case)
+    assert files.game_scan_root(root / "game", root) is None
