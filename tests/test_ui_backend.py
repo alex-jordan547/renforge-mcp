@@ -1061,3 +1061,33 @@ def test_api_select_choice_selects_by_index_when_the_text_is_blank(tmp_path: Pat
 
     assert response.status_code == 200
     assert calls == [{"text": None, "index": 2}]
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize(
+    ("route", "body", "code"),
+    [
+        ("/api/eval", '{"expr": 1e309}', "eval_expr_invalid"),
+        ("/api/screenshot", '{"width": 1e309}', "screenshot_size_invalid"),
+        ("/api/screenshot", '{"height": NaN}', "screenshot_size_invalid"),
+        ("/api/set-var", '{"name": -Infinity, "value": 1}', "set_var_name_invalid"),
+        ("/api/select-choice", '{"index": 1e309}', "select_choice_invalid"),
+        ("/api/live/control", '{"action": [1e309]}', "live_action_missing"),
+        ("/api/live/launch", '{"version": [1, {"a": NaN}]}', "launch_version_invalid"),
+        ("/api/live/launch", '{"display": 1e309}', "launch_display_invalid"),
+        ("/api/live/launch", '{"cleanup_on_stop": {"x": -1e309}}', "launch_cleanup_on_stop_invalid"),
+        ("/api/live/launch", '{"warp": NaN}', "live_warp_invalid"),
+        ("/api/live/launch", '{"editor": Infinity}', "launch_editor_invalid"),
+        ("/api/live/launch", '{"home": 1e309}', "launch_home_invalid"),
+        ("/api/warp", '{"target": [NaN]}', "warp_target_missing"),
+    ],
+)
+def test_a_rejected_value_json_cannot_carry_is_still_a_400(tmp_path: Path, route, body, code) -> None:
+    # Python's JSON reader yields inf/nan for these literals, anywhere in the
+    # body; echoing them into the error details must not turn the 400 into a 500.
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"), raise_server_exceptions=False)
+
+    response = client.post(f"{route}?token=token", content=body, headers={"content-type": "application/json"})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error_code"] == code
