@@ -351,6 +351,37 @@ def test_validate_failure_with_placeholders_says_the_shadow_was_approximate(
     assert "hint" not in faithful
 
 
+def test_validate_cleanup_failure_after_a_failed_lint_still_gives_the_hint(
+    monkeypatch, tmp_path
+) -> None:
+    """The lint verdict kept in `details.lint` gets the same hint as a normal result."""
+    import renforge.editor.shadow as shadow
+    import renforge.tools.validate as validate_tool
+    from renforge.editor.exceptions import EditorError
+    from renforge.sdk import RenpySdk
+
+    project = _validate_project(tmp_path)
+    (project / "game" / "bg.png").write_bytes(b"x" * 100)
+    sdk_root = tmp_path / "sdk"
+    sdk_root.mkdir()
+    (sdk_root / "renpy.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    sdk = RenpySdk(version="8.5.3", root=sdk_root)
+    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.delenv("RENFORGE_SHADOW_MEDIA", raising=False)
+
+    def _cleanup(_root: Path) -> None:
+        raise EditorError("SHADOW_CLEANUP_FAILED", "could not remove the validation shadow project")
+
+    monkeypatch.setattr(shadow, "remove_shadow_project", _cleanup)
+
+    failed = validate_tool.validate_project(str(project))
+
+    assert failed["code"] == "SHADOW_CLEANUP_FAILED"
+    assert failed["details"]["lint"]["ok"] is False
+    assert failed["details"]["lint"]["placeholders"] == 1
+    assert "RENFORGE_SHADOW_MEDIA=copy" in failed["hint"]
+
+
 def test_validate_hint_is_not_given_when_media_is_already_copied(monkeypatch) -> None:
     """In copy mode only linked-directory placeholders remain, and copy cannot reach them."""
     from renforge.editor.shadow import ShadowLintResult
