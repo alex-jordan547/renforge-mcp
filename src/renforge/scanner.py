@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import io
 import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .util.files import game_scan_root, read_project_text, scan_target, walk_project
+from .util.files import game_scan_root, read_project_lines, scan_target, walk_project
 
 
 LABEL_RE = re.compile(
@@ -97,7 +96,7 @@ def scan_project(project_path: str) -> Dict[str, Any]:
 
             try:
                 # Refuses a link that leads out of game/ or to a non-script.
-                lines = io.StringIO(read_project_text(Path(file_path), game_real, errors="replace")).readlines()
+                lines = read_project_lines(Path(file_path), game_real, errors="replace")
             except Exception:
                 # A link that is refused, dangling or a loop is left out; any
                 # other unreadable file is listed empty.

@@ -1076,10 +1076,23 @@ def read_project_text(
     without *suffix*, or nowhere, and for anything that is not a regular
     file (a link swapped in after the check included).
     """
+    return read_text_nofollow(_checked_target(path, tree, suffix), encoding=encoding, errors=errors)
+
+
+def read_project_lines(
+    path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
+) -> list[str]:
+    """:func:`read_project_text` split as ``readlines`` splits it, without holding the whole text as well."""
+    fd, _opened = _open_regular_nofollow(_checked_target(path, tree, suffix))
+    with open(fd, "r", encoding=encoding, errors=errors) as handle:
+        return handle.readlines()
+
+
+def _checked_target(path: Path, tree: Path, suffix: str) -> Path:
     target = scan_target(path, tree, suffix=suffix)
     if target is None:
         raise OSError(errno.EACCES, "path leads out of the scanned folder", str(path))
-    return read_text_nofollow(target, encoding=encoding, errors=errors)
+    return target
 
 
 def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tuple[str, list[str], list[str]]]:

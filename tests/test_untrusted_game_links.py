@@ -748,3 +748,26 @@ def test_the_save_folder_lookup_does_not_prefer_another_case_of_options_rpy(tmp_
         pytest.skip("case-insensitive volume")
     assert parse_save_directory(game.parent) == "override-1"
 
+
+def test_scan_project_does_not_hold_a_script_three_times_over(tmp_path: Path) -> None:
+    """The lines are read from the checked file; the whole text and a StringIO copy are not kept too."""
+    import tracemalloc
+
+    game = _game(tmp_path / "project")
+    line = "    $ x = " + "1" * 190 + "\n"
+    (game / "script.rpy").write_text("label start:\n" + line * 20_000, encoding="utf-8")
+    size = (game / "script.rpy").stat().st_size
+    tracemalloc.start()
+    try:
+        assert scan_project(str(game.parent))["files"][0]["line_count"] == 20_001
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * size, (peak, size)  # about 2.3x; 5.2x with the text and a StringIO copy held too
+
+
+def test_scan_project_counts_lines_as_readlines_does(tmp_path: Path) -> None:
+    game = _game(tmp_path / "project")
+    (game / "script.rpy").write_bytes(b"label start:\r\n    \"a\x0cb\"\r    \"c\xe2\x80\xa8d\"\n    return\n")
+    assert scan_project(str(game.parent))["files"][0]["line_count"] == 4
+
