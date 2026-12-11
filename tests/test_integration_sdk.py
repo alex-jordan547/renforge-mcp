@@ -1208,9 +1208,12 @@ python early:
         # storage reinitialization, even if the game sets extra_savedirs again.
         client.eval_expr('__import__("renpy").savelocation.init()')
         assert client.eval_expr("[item.directory for item in __import__('renpy').loadsave.location.locations]") == locations
-        from renforge.save_isolation import import_host_slots
+        from renforge.save_isolation import SAVES_DIRNAME, import_host_slots
 
-        imported = import_host_slots(project.root, session.temporary_savedir, slot='host-canary')
+        # Resolve only the shared temp folder, as renforge_saves import does
+        # (macOS /var -> /private/var); the session's own folders stay unfollowed.
+        destination = root.parent.resolve() / root.name / SAVES_DIRNAME
+        imported = import_host_slots(project.root, destination, slot='host-canary')
         assert imported['ok'], imported
         assert [slot['name'] for slot in client.list_slots()['slots']] == ['host-canary']
         client.eval_expr("setattr(persistent, 'renforge_host_canary', 'SESSION-STATE')")

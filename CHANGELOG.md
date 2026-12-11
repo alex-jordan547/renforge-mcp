@@ -16,6 +16,17 @@ versioning.
   Previously such a line was dropped, unless its text happened to contain
   "error", "warning" or "info", in which case it was reported with no file and
   line 0.
+- A running game is never treated as isolated when it reports a relative save
+  location or HOME, or uses a `renforge-session-*` folder that is a link or
+  (on POSIX) belongs to another user.
+- Save listing reads `config.save_directory` only from regular scripts in
+  `game/`, and save import stops reading a `slots` list one name past the cap.
+- Stop and Live Editor receipts name exactly the files deleted or written,
+  including after a failed cleanup and for files under `game/game/`.
+- No-follow file operations work under an ancestor folder that can be
+  traversed but not listed (Linux).
+- The activity journal keeps its entries and sidecar in two edge cases, and
+  `renforge_launch_status` drops a language-mismatch message once it is fixed.
 
 ## [0.7.6] - 2026-11-18
 
