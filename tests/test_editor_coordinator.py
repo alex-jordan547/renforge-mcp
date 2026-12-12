@@ -1200,6 +1200,49 @@ def test_shadow_enforces_file_quota_and_removes_partial_copy(
     assert not shadow_root.exists()
 
 
+def test_shadow_build_never_deletes_an_existing_root(tmp_path: Path) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    plan = shadow.plan_shadow_project(project)
+    shadow_root = tmp_path / "already-there"
+    shadow_root.mkdir()
+    keep = shadow_root / "keep.txt"
+    keep.write_text("not ours\n", encoding="utf-8")
+
+    with pytest.raises(EditorError) as excinfo:
+        shadow._build_shadow_from_plan(plan, shadow_root=shadow_root)
+
+    assert excinfo.value.code == "SHADOW_COPY_FAILED"
+    assert keep.read_text(encoding="utf-8") == "not ours\n"
+
+
+def test_shadow_copy_time_quota_breach_reports_bytes_past_the_limit(
+    tmp_path: Path,
+) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, source = _make_project(tmp_path)
+    (project.root / "extra.bin").write_bytes(b"x" * 8)
+    planned = source.stat().st_size
+    limits = shadow.ShadowLimits(max_files=10, max_bytes=8 + planned)
+    plan = shadow.plan_shadow_project(project, limits=limits)
+    # The source grows between planning and copying.
+    with source.open("ab") as handle:
+        handle.write(b"#grow\n")
+
+    with pytest.raises(EditorError) as excinfo:
+        shadow._build_shadow_from_plan(plan, shadow_root=tmp_path / "shadow-grown")
+
+    details = excinfo.value.details
+    assert excinfo.value.code == "SHADOW_QUOTA_EXCEEDED"
+    assert details["offending_path"] == "game/script.rpy"
+    # Only a lower bound is known: the copy stopped one byte past the room left.
+    assert details["offending_size"] == planned + 1
+    assert details["bytes"] == 8 + planned + 1
+    assert details["bytes"] > details["max_bytes"]
+
+
 def test_shadow_quota_error_reports_measurements(monkeypatch, tmp_path: Path) -> None:
     import renforge.editor.shadow as shadow
 
@@ -1680,7 +1723,7 @@ def test_shadow_linked_asset_directory_uses_zero_byte_placeholders(
     external = tmp_path / "external-images"
     external.mkdir()
     (external / "fake_image.png").write_bytes(b"x" * 4096)
-    (external / "compiled.rpyc").write_bytes(b"bytecode")
+    (external / "bytecode.rpyb").write_bytes(b"bytecode")
     nested = external / "ui"
     nested.mkdir()
     (nested / "button_normal.png").write_bytes(b"png")
@@ -1716,7 +1759,7 @@ def test_shadow_linked_asset_directory_uses_zero_byte_placeholders(
         built = built_root / relative
         assert built.is_file()
         assert built.stat().st_size == 0
-    assert not (built_root / "game" / "images" / "compiled.rpyc").exists()
+    assert not (built_root / "game" / "images" / "bytecode.rpyb").exists()
 
 
 def test_shadow_linked_asset_plan_uses_placeholders_without_byte_weight(
@@ -1847,6 +1890,32 @@ def test_shadow_linked_source_directory_is_incomplete_and_refused(
     ]
 
 
+@pytest.mark.parametrize("script_name", ["orphan.rpyc", "module.rpymc", "chapter_ren.py"])
+def test_shadow_linked_directory_with_a_loadable_script_is_incomplete(
+    monkeypatch, tmp_path: Path, script_name: str
+) -> None:
+    import renforge.editor.shadow as shadow
+
+    # Ren'Py loads an orphan .rpyc/.rpymc and a *_ren.py script, so neither a
+    # skip nor an empty placeholder stands in for it.
+    project, _source = _make_project(tmp_path)
+    external = tmp_path / "external-scripts"
+    external.mkdir()
+    (external / "bg.png").write_bytes(b"png")
+    (external / script_name).write_bytes(b"script")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images", external)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_FILES", raising=False)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_BYTES", raising=False)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.complete is False
+    assert not any(entry.placeholder for entry in plan.entries)
+    assert plan.skipped_links == (
+        {"path": "game/images", "reason": "linked_directory_with_source"},
+    )
+
+
 def test_shadow_uninspectable_linked_asset_target_stays_incomplete(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -1904,6 +1973,145 @@ def test_shadow_linked_asset_scan_entry_cap_marks_target_uninspectable(
     assert not any(entry.placeholder for entry in plan.entries)
     assert plan.skipped_links == (
         {"path": "game/images", "reason": "linked_directory_uninspectable"},
+    )
+
+
+def test_shadow_linked_scan_budget_is_shared_across_links(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import renforge.editor.shadow as shadow
+
+    # Each link fits the entry cap alone; together they exceed it, so many
+    # links (even to one large target) cannot multiply the scan cost.
+    project, _source = _make_project(tmp_path)
+    external = tmp_path / "external-shared"
+    external.mkdir()
+    (external / "bg.png").write_bytes(b"png")
+    (external / "cg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images_a", external)
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images_b", external)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_FILES", raising=False)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_BYTES", raising=False)
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_ENTRIES", 3)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.complete is False
+    assert plan.skipped_links == (
+        {"path": "game/images_a", "reason": "linked_directory_assets_placeholders"},
+        {"path": "game/images_b", "reason": "linked_directory_uninspectable"},
+    )
+
+
+def test_shadow_linked_scan_time_budget_is_shared_across_links(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    external = tmp_path / "external-slow"
+    external.mkdir()
+    (external / "bg.png").write_bytes(b"png")
+    (external / "cg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images_a", external)
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images_b", external)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_FILES", raising=False)
+    monkeypatch.delenv("RENFORGE_SHADOW_MAX_BYTES", raising=False)
+    # Every clock read advances one second: each scan alone stays under the
+    # budget, the two together do not.
+    clock = iter(range(1_000_000))
+    # Replace the shadow module's own clock only; time.monotonic stays real
+    # for every other thread.
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: float(next(clock))))
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.complete is False
+    assert plan.skipped_links == (
+        {"path": "game/images_a", "reason": "linked_directory_assets_placeholders"},
+        {"path": "game/images_b", "reason": "linked_directory_uninspectable"},
+    )
+
+
+def test_shadow_linked_scan_with_no_allowance_left_touches_nothing() -> None:
+    # Once the shared allowance is spent, a later link is uninspectable before
+    # its target is resolved or listed, even if that target is empty.
+    import renforge.editor.shadow as shadow
+
+    class _UntouchableLink:
+        def resolve(self, strict=False):
+            raise AssertionError("an exhausted scan must not resolve its target")
+
+    for budget in (
+        shadow._LinkedScanBudget(entries=0, seconds=1.0),
+        shadow._LinkedScanBudget(entries=1, seconds=0.0),
+    ):
+        scan = shadow._scan_linked_directory(_UntouchableLink(), budget)  # type: ignore[arg-type]
+        assert scan.source_found is None
+
+
+def _slow_lstat_under(monkeypatch, shadow, link: Path, now: list[float], seconds: float) -> None:
+    """Make each lstat inside *link*'s target take *seconds* on the shadow module's own clock and Path.
+
+    The scan walks what the link resolves to: the real target for a symlink,
+    the copy itself when _link_directory_or_simulate had to simulate one. The
+    lstat of the link itself, done before the scan, stays free.
+    """
+    root = link.resolve()
+
+    class _SlowPath(type(Path())):
+        def lstat(self):
+            if self != root and self.is_relative_to(root):
+                now[0] += seconds
+            return super().lstat()
+
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(shadow, "Path", _SlowPath)
+
+
+def test_shadow_linked_scan_charges_the_last_lstat(monkeypatch, tmp_path: Path) -> None:
+    # The only entry's lstat outlasts the allowance; no check follows it, so
+    # the scan must charge it before returning a source-free result.
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    external = tmp_path / "external-slow-lstat"
+    external.mkdir()
+    (external / "bg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "images", external)
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
+    _slow_lstat_under(monkeypatch, shadow, project.root / "game" / "images", [0.0], 5.0)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.complete is False
+    assert plan.skipped_links == (
+        {"path": "game/images", "reason": "linked_directory_uninspectable"},
+    )
+
+
+def test_shadow_linked_scan_charges_the_lstat_that_found_source(monkeypatch, tmp_path: Path) -> None:
+    # A link that returns early on source still spends the shared allowance.
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    scripts = tmp_path / "external-scripts"
+    scripts.mkdir()
+    (scripts / "extra.rpy").write_text("label extra:\n    return\n", encoding="utf-8")
+    images = tmp_path / "external-images"
+    images.mkdir()
+    (images / "bg.png").write_bytes(b"png")
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "a_scripts", scripts)
+    _link_directory_or_simulate(monkeypatch, project.root / "game" / "b_images", images)
+    monkeypatch.setattr(shadow, "MAX_LINKED_SOURCE_SCAN_SECONDS", 3.5)
+    _slow_lstat_under(monkeypatch, shadow, project.root / "game" / "a_scripts", [0.0], 5.0)
+
+    plan = shadow.plan_shadow_project(project)
+
+    assert plan.skipped_links == (
+        {"path": "game/a_scripts", "reason": "linked_directory_with_source"},
+        {"path": "game/b_images", "reason": "linked_directory_uninspectable"},
     )
 
 
@@ -2003,6 +2211,166 @@ def test_shadow_unreadable_directory_fails_instead_of_looking_complete(
     assert excinfo.value.details["path"] == str(unreadable)
 
 
+@pytest.mark.parametrize(
+    ("lint_error", "expected_code"),
+    [
+        (EditorError("SHADOW_LINT_BROKEN", "lint broke"), "SHADOW_LINT_BROKEN"),
+        (OSError("launcher vanished"), "SHADOW_LINT_FAILED"),
+        (RuntimeError("unexpected"), None),
+    ],
+)
+def test_shadow_cleanup_failure_does_not_replace_the_lint_failure(
+    monkeypatch, tmp_path: Path, lint_error: Exception, expected_code: str | None
+) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+
+    def _lint(*_args, **_kwargs):
+        raise lint_error
+
+    def _cleanup(_root: Path) -> None:
+        raise EditorError("SHADOW_CLEANUP_FAILED", "could not remove the validation shadow project")
+
+    monkeypatch.setattr(shadow, "run_shadow_lint", _lint)
+    monkeypatch.setattr(shadow, "remove_shadow_project", _cleanup)
+
+    with pytest.raises(Exception) as excinfo:
+        shadow.validate_shadow_project(
+            project,
+            _make_sdk(tmp_path),
+            shadow_root=tmp_path / "shadow-cleanup-fails",
+            staged_replacements={},
+            timeout=15,
+        )
+
+    if expected_code is None:
+        assert excinfo.value is lint_error
+        assert any("SHADOW_CLEANUP_FAILED" in note for note in excinfo.value.__notes__)
+    else:
+        assert isinstance(excinfo.value, EditorError)
+        assert excinfo.value.code == expected_code
+        assert excinfo.value.details["cleanup_error"] == "SHADOW_CLEANUP_FAILED"
+
+
+def test_shadow_cleanup_failure_carries_the_finished_lint_verdict(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A lint that ran and reported errors is not lost when cleanup then fails."""
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+
+    def _lint(*_args, **_kwargs):
+        return shadow.ShadowLintResult(
+            ok=False, returncode=1, timed_out=False, stdout="report", stderr="lint-failed", truncated=False
+        )
+
+    def _cleanup(_root: Path) -> None:
+        raise EditorError("SHADOW_CLEANUP_FAILED", "could not remove the validation shadow project")
+
+    monkeypatch.setattr(shadow, "run_shadow_lint", _lint)
+    monkeypatch.setattr(shadow, "remove_shadow_project", _cleanup)
+
+    with pytest.raises(EditorError) as excinfo:
+        shadow.validate_shadow_project(
+            project,
+            _make_sdk(tmp_path),
+            shadow_root=tmp_path / "shadow-cleanup-fails-after-lint",
+            staged_replacements={},
+            timeout=15,
+        )
+
+    assert excinfo.value.code == "SHADOW_CLEANUP_FAILED"
+    assert excinfo.value.details["lint"] == {
+        "ok": False,
+        "returncode": 1,
+        "timed_out": False,
+        "truncated": False,
+        "stdout": "report",
+        "stderr": "lint-failed",
+        "complete": True,
+        "degraded": False,
+        "placeholders": 0,
+        "media_placeholders": 0,
+        "skipped_links": [],
+    }
+
+
+def test_shadow_scan_charges_the_time_spent_resolving_the_link(monkeypatch, tmp_path: Path) -> None:
+    """A link that is slow to resolve uses up the shared budget like a slow listing."""
+    import renforge.editor.shadow as shadow
+
+    target = tmp_path / "external"
+    target.mkdir()
+    (target / "bg.png").write_bytes(b"png")
+    now = [0.0]
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _SlowLink:
+        def resolve(self, strict: bool = False) -> Path:
+            now[0] += 10.0
+            return target
+
+    budget = shadow._LinkedScanBudget(entries=100, seconds=5.0)
+
+    scan = shadow._scan_linked_directory(_SlowLink(), budget)  # type: ignore[arg-type]
+
+    assert scan is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert budget.seconds < 0
+
+
+@pytest.mark.parametrize("failure", ["resolve_error", "resolve_loop", "not_a_directory"])
+def test_shadow_scan_charges_a_slow_link_that_fails_to_resolve(
+    monkeypatch, tmp_path: Path, failure: str
+) -> None:
+    """A slow link that cannot be resolved still spends the budget, so the next link is skipped."""
+    import renforge.editor.shadow as shadow
+
+    not_a_directory = tmp_path / "external.txt"
+    not_a_directory.write_text("x", encoding="utf-8")
+    now = [0.0]
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _SlowFailingLink:
+        def resolve(self, strict: bool = False) -> Path:
+            now[0] += 10.0
+            if failure == "resolve_error":
+                raise OSError("stale handle")
+            if failure == "resolve_loop":
+                raise RuntimeError("symlink loop")
+            return not_a_directory
+
+    resolved_next: list[bool] = []
+
+    class _NextLink:
+        def resolve(self, strict: bool = False) -> Path:
+            resolved_next.append(True)
+            return tmp_path
+
+    budget = shadow._LinkedScanBudget(entries=100, seconds=5.0)
+
+    first = shadow._scan_linked_directory(_SlowFailingLink(), budget)  # type: ignore[arg-type]
+    second = shadow._scan_linked_directory(_NextLink(), budget)  # type: ignore[arg-type]
+
+    assert first is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert budget.seconds < 0
+    assert second is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert resolved_next == []
+
+
+def test_shadow_root_the_os_cannot_name_is_a_copy_failure(tmp_path: Path) -> None:
+    import renforge.editor.shadow as shadow
+
+    project, _source = _make_project(tmp_path)
+    plan = shadow.plan_shadow_project(project)
+
+    with pytest.raises(EditorError) as excinfo:
+        shadow._build_shadow_from_plan(plan, shadow_root=tmp_path / "bad\x00name")
+
+    assert excinfo.value.code == "SHADOW_COPY_FAILED"
+
+
 def test_shadow_lint_failure_is_not_success(tmp_path: Path) -> None:
     from renforge.editor.shadow import run_shadow_lint
 
@@ -2093,6 +2461,22 @@ def test_editor_gate_uses_lenient_lint_by_default(monkeypatch, tmp_path: Path) -
     coordinator._validate_shadow(transaction)
 
     assert seen == [False, True]
+
+
+def test_shadow_staged_game_prefix_follows_filesystem_case_rules(monkeypatch) -> None:
+    import renforge.editor.shadow as shadow
+
+    # Simulate a case-insensitive filesystem (Windows normcase folds case).
+    monkeypatch.setattr(shadow, "_path_key", lambda path: path.casefold())
+    base_paths = {
+        key.casefold(): key for key in ("game/gui.rpy", "game/game/gui.rpy", "game/game/only.rpy")
+    }
+
+    # Game/gui.rpy names the same file as game/gui.rpy there, not the nested one.
+    assert shadow._resolve_staged_path("Game/gui.rpy", base_paths) == "game/gui.rpy"
+    assert shadow._resolve_staged_path("game/gui.rpy", base_paths) == "game/gui.rpy"
+    # The nested reading still applies when the project-relative file is absent.
+    assert shadow._resolve_staged_path("Game/only.rpy", base_paths) == "game/game/only.rpy"
 
 
 def test_editor_shadow_stages_project_relative_key(monkeypatch, tmp_path: Path) -> None:
