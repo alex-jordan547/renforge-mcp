@@ -69,6 +69,26 @@ class EnvironmentCapabilities:
         }
 
 
+DISPLAY_STRATEGIES = frozenset({"auto", "native", "xvfb", "external", "none"})
+# "none" is accepted as a name, but every launch refuses it, including one that
+# would reuse a running session (display_none_error, raised by
+# resolve_display_strategy and returned by tools.live.launch_game before
+# reuse): Ren'Py needs a display. The dashboard
+# offers only the launchable ones.
+LAUNCHABLE_DISPLAY_STRATEGIES = DISPLAY_STRATEGIES - {"none"}
+AUDIO_STRATEGIES = frozenset({"auto", "native", "dummy", "none"})
+
+
+def display_none_error() -> LaunchError:
+    """The refusal every launch gives display='none', fresh or reused."""
+    return LaunchError(
+        "DISPLAY_UNAVAILABLE",
+        "display='none' is not supported; Ren'Py requires a display surface.",
+        phase="detecting_environment",
+        suggested_fix="Use display='auto' or display='xvfb'.",
+    )
+
+
 def _detect_environment_name(env: dict[str, str] | None = None) -> str:
     source = env if env is not None else os.environ
     if source.get("WSL_DISTRO_NAME") or source.get("WSL_INTEROP"):
@@ -139,7 +159,7 @@ def resolve_display_strategy(
     ``mode`` is one of ``native``, ``xvfb``, ``external``.
     """
     strategy = (display or "auto").strip().casefold()
-    if strategy not in {"auto", "native", "xvfb", "external", "none"}:
+    if strategy not in DISPLAY_STRATEGIES:
         raise LaunchError(
             "INVALID_DISPLAY_STRATEGY",
             "display must be one of: auto, native, xvfb, external",
@@ -172,12 +192,7 @@ def resolve_display_strategy(
         return "xvfb", {}
 
     if strategy == "none":
-        raise LaunchError(
-            "DISPLAY_UNAVAILABLE",
-            "display='none' is not supported; Ren'Py requires a display surface.",
-            phase="detecting_environment",
-            suggested_fix="Use display='auto' or display='xvfb'.",
-        )
+        raise display_none_error()
 
     # auto
     if capabilities.display_available:
@@ -196,7 +211,7 @@ def resolve_display_strategy(
 def resolve_audio_strategy(audio: str, capabilities: EnvironmentCapabilities) -> dict[str, str]:
     """Return environment updates for the requested audio strategy."""
     strategy = (audio or "auto").strip().casefold()
-    if strategy not in {"auto", "native", "dummy", "none"}:
+    if strategy not in AUDIO_STRATEGIES:
         raise LaunchError(
             "INVALID_AUDIO_STRATEGY",
             "audio must be one of: auto, native, dummy, none",
@@ -214,9 +229,13 @@ def resolve_audio_strategy(audio: str, capabilities: EnvironmentCapabilities) ->
 
 
 __all__ = [
+    "AUDIO_STRATEGIES",
+    "DISPLAY_STRATEGIES",
     "EnvironmentCapabilities",
+    "LAUNCHABLE_DISPLAY_STRATEGIES",
     "LaunchError",
     "detect_environment",
+    "display_none_error",
     "resolve_audio_strategy",
     "resolve_display_strategy",
 ]

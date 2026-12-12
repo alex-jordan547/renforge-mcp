@@ -1980,7 +1980,7 @@
           "type": "string"
         },
         "steps": {
-          "description": "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, `assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`.",
+          "description": "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, `assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`. A `set` step maps store variable names (Python identifiers that are not keywords) to values and writes nothing if any name is refused.",
           "items": {
             "oneOf": [
               {
@@ -1988,6 +1988,49 @@
                 "properties": {
                   "set": {
                     "minProperties": 1,
+                    "propertyNames": {
+                      "not": {
+                        "enum": [
+                          "False",
+                          "None",
+                          "True",
+                          "and",
+                          "as",
+                          "assert",
+                          "async",
+                          "await",
+                          "break",
+                          "class",
+                          "continue",
+                          "def",
+                          "del",
+                          "elif",
+                          "else",
+                          "except",
+                          "finally",
+                          "for",
+                          "from",
+                          "global",
+                          "if",
+                          "import",
+                          "in",
+                          "is",
+                          "lambda",
+                          "nonlocal",
+                          "not",
+                          "or",
+                          "pass",
+                          "raise",
+                          "return",
+                          "try",
+                          "while",
+                          "with",
+                          "yield"
+                        ]
+                      },
+                      "pattern": "^(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*$",
+                      "type": "string"
+                    },
                     "type": "object"
                   },
                   "step_timeout": {
@@ -3803,7 +3846,47 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Variable name to set.",
+          "description": "Store variable to set: a Python identifier that is not a keyword. A dotted name such as `a.b` is refused.",
+          "not": {
+            "enum": [
+              "False",
+              "None",
+              "True",
+              "and",
+              "as",
+              "assert",
+              "async",
+              "await",
+              "break",
+              "class",
+              "continue",
+              "def",
+              "del",
+              "elif",
+              "else",
+              "except",
+              "finally",
+              "for",
+              "from",
+              "global",
+              "if",
+              "import",
+              "in",
+              "is",
+              "lambda",
+              "nonlocal",
+              "not",
+              "or",
+              "pass",
+              "raise",
+              "return",
+              "try",
+              "while",
+              "with",
+              "yield"
+            ]
+          },
+          "pattern": "^(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*$",
           "type": "string"
         },
         "project_path": {

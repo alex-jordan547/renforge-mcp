@@ -893,3 +893,231 @@ def test_api_warp_leaves_unset_isolation_to_launch_game(tmp_path: Path, monkeypa
     assert {k: calls[k] for k in ("savedir", "home", "persistent", "preferences")} == dict.fromkeys(
         ("savedir", "home", "persistent", "preferences")
     )
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("literal", ["1e309", "-1e309", "NaN", "Infinity"])
+@pytest.mark.parametrize(
+    ("route", "rest"),
+    [("/api/live/launch", ""), ("/api/warp", '"target": "start", ')],
+)
+def test_a_timeout_json_cannot_carry_is_refused_not_a_server_error(tmp_path: Path, route, rest, literal) -> None:
+    # Python's JSON reader turns these into inf or nan, which the error
+    # response could not serialize back.
+    project = _project_root(tmp_path)
+    client = TestClient(create_ui_app(project, ui_token="token"), raise_server_exceptions=False)
+
+    response = client.post(
+        f"{route}?token=token",
+        content="{" + rest + f'"timeout": {literal}' + "}",
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "launch_timeout_invalid"
+    assert isinstance(response.json()["details"]["timeout"], str)
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize(
+    ("route", "body", "code"),
+    [
+        ("/api/live/launch", {"timeout": True}, "launch_timeout_invalid"),
+        # A JSON integer too large for a float deadline is refused, not a 500.
+        ("/api/live/launch", {"timeout": 10**400}, "launch_timeout_invalid"),
+        ("/api/warp", {"target": "start", "timeout": -(10**400)}, "launch_timeout_invalid"),
+        ("/api/live/launch", {"display": "natvie"}, "launch_display_invalid"),
+        # Every launch refuses display='none', so the dashboard does not offer it.
+        ("/api/live/launch", {"display": "none"}, "launch_display_invalid"),
+        ("/api/live/launch", {"audio": "loud"}, "launch_audio_invalid"),
+        ("/api/warp", {"target": "start", "timeout": "abc"}, "launch_timeout_invalid"),
+        ("/api/warp", {"target": "start", "version": False}, "launch_version_invalid"),
+        ("/api/warp", {"target": "start", "cleanup_on_stop": "false"}, "launch_cleanup_on_stop_invalid"),
+        ("/api/warp", {"target": "start", "display": "natvie"}, "launch_display_invalid"),
+        ("/api/eval", {"expr": None}, "eval_expr_invalid"),
+        ("/api/set-var", {"value": 1}, "set_var_name_invalid"),
+        ("/api/set-var", {"name": "a.b", "value": 1}, "set_var_name_invalid"),
+        # A keyword is an identifier no game code can read as a variable.
+        ("/api/set-var", {"name": "class", "value": 1}, "set_var_name_invalid"),
+        ("/api/screenshot", {"width": True}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"height": -5}, "screenshot_size_invalid"),
+        ("/api/select-choice", {"index": "1"}, "select_choice_invalid"),
+        ("/api/select-choice", {"text": ""}, "select_choice_invalid"),
+        ("/api/live/control", {"action": "advnace"}, "live_action_invalid"),
+        # Shapes /api/warp and /api/screenshot used to coerce.
+        ("/api/warp", {"target": "start", "display": None}, "launch_display_invalid"),
+        ("/api/warp", {"target": "start", "timeout": "30"}, "launch_timeout_invalid"),
+        ("/api/screenshot", {"width": "680"}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": 680.0}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": None}, "screenshot_size_invalid"),
+        ("/api/screenshot", {"width": 680, "height": None}, "screenshot_size_invalid"),
+        ("/api/eval", {"expr": "   "}, "eval_expr_invalid"),
+        ("/api/select-choice", {"text": "   "}, "select_choice_invalid"),
+    ],
+)
+def test_dashboard_rejects_malformed_requests_before_acting(
+    tmp_path: Path, monkeypatch, route: str, body: dict, code: str
+) -> None:
+    import renforge.ui.server as server
+
+    project = _project_root(tmp_path)
+    def _must_not_run(name: str):
+        def _fail(*_args, **_kwargs):
+            raise AssertionError(f"{name} called")
+
+        return _fail
+
+    for name in ("launch_game", "eval_expr", "set_var", "screenshot_png", "select_choice", "control"):
+        monkeypatch.setattr(server.live, name, _must_not_run(name))
+    client = TestClient(create_ui_app(project, ui_token="token"))
+
+    response = client.post(f"{route}?token=token", json=body)
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == code
+
+
+def _recording_launch(seen: dict):
+    def fake_launch(project_path: str, **kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "ready": True, "already_running": True}
+
+    return fake_launch
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_live_launch_treats_an_empty_warp_as_none(tmp_path: Path, monkeypatch) -> None:
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post("/api/live/launch?token=token", json={"warp": ""})
+
+    assert response.status_code == 200
+    assert seen["warp"] is None
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("timeout", [0, -5])
+def test_api_live_launch_treats_zero_or_negative_timeout_as_default(
+    tmp_path: Path, monkeypatch, timeout: int
+) -> None:
+    # As for renforge_launch: zero or less means the launcher's own deadline.
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post("/api/live/launch?token=token", json={"timeout": timeout})
+
+    assert response.status_code == 200
+    assert "timeout" in seen and seen["timeout"] is None
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_warp_forwards_valid_launch_options_unchanged(tmp_path: Path, monkeypatch) -> None:
+    import renforge.ui.server as server
+
+    seen: dict = {}
+    monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post(
+        "/api/warp?token=token",
+        json={
+            "target": "start",
+            "version": "8.3.0",
+            "display": "xvfb",
+            "audio": "dummy",
+            "cleanup_on_stop": False,
+            "timeout": 30,
+        },
+    )
+
+    assert response.status_code == 200
+    assert {k: seen[k] for k in ("version", "display", "audio", "cleanup_on_stop", "timeout")} == {
+        "version": "8.3.0",
+        "display": "xvfb",
+        "audio": "dummy",
+        "cleanup_on_stop": False,
+        "timeout": 30.0,
+    }
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_select_choice_selects_by_index_when_the_text_is_blank(tmp_path: Path, monkeypatch) -> None:
+    # The dashboard sends a choice's caption with its index; a blank caption
+    # must not turn a usable index into a refusal (or match every choice).
+    import renforge.ui.server as server
+
+    calls = []
+    monkeypatch.setattr(
+        server.live,
+        "select_choice",
+        lambda project_path, **kwargs: calls.append(kwargs) or {"ok": True, "text": ""},
+    )
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+
+    response = client.post("/api/select-choice?token=token", json={"index": 2, "text": " "})
+
+    assert response.status_code == 200
+    assert calls == [{"text": None, "index": 2}]
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize(
+    ("route", "body", "code"),
+    [
+        ("/api/eval", '{"expr": 1e309}', "eval_expr_invalid"),
+        ("/api/screenshot", '{"width": 1e309}', "screenshot_size_invalid"),
+        ("/api/screenshot", '{"height": NaN}', "screenshot_size_invalid"),
+        ("/api/set-var", '{"name": -Infinity, "value": 1}', "set_var_name_invalid"),
+        ("/api/select-choice", '{"index": 1e309}', "select_choice_invalid"),
+        ("/api/live/control", '{"action": [1e309]}', "live_action_missing"),
+        ("/api/live/launch", '{"version": [1, {"a": NaN}]}', "launch_version_invalid"),
+        ("/api/live/launch", '{"display": 1e309}', "launch_display_invalid"),
+        ("/api/live/launch", '{"cleanup_on_stop": {"x": -1e309}}', "launch_cleanup_on_stop_invalid"),
+        ("/api/live/launch", '{"warp": NaN}', "live_warp_invalid"),
+        ("/api/live/launch", '{"editor": Infinity}', "launch_editor_invalid"),
+        ("/api/live/launch", '{"home": 1e309}', "launch_home_invalid"),
+        ("/api/warp", '{"target": [NaN]}', "warp_target_missing"),
+    ],
+)
+def test_a_rejected_value_json_cannot_carry_is_still_a_400(tmp_path: Path, route, body, code) -> None:
+    # Python's JSON reader yields inf/nan for these literals, anywhere in the
+    # body; echoing them into the error details must not turn the 400 into a 500.
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"), raise_server_exceptions=False)
+
+    response = client.post(f"{route}?token=token", content=body, headers={"content-type": "application/json"})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error_code"] == code
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_a_deeply_nested_rejected_value_is_still_a_400(tmp_path: Path) -> None:
+    """The details are made JSON-safe without recursion: 600 nested arrays still come back as the 400."""
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"), raise_server_exceptions=False)
+    body = '{"expr": ' + "[" * 600 + "NaN" + "]" * 600 + "}"
+
+    response = client.post("/api/eval?token=token", content=body, headers={"content-type": "application/json"})
+
+    assert response.status_code == 400, response.text[:200]
+    assert response.json()["error_code"] == "eval_expr_invalid"
+
+
+def test_json_safe_keeps_shape_and_converts_non_finite_floats() -> None:
+    from renforge.ui.errors import _json_safe
+
+    value = {"a": [1, float("inf"), ("x", {"b": float("nan")})], "c": None, "d": -float("inf")}
+    assert _json_safe(value) == {"a": [1, "inf", ["x", {"b": "nan"}]], "c": None, "d": "-inf"}
+    deep: list = [1.5]
+    for _ in range(5000):
+        deep = [deep]
+    safe = _json_safe(deep)
+    for _ in range(5000):
+        safe = safe[0]
+    assert safe == [1.5]
