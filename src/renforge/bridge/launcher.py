@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .guard import guard_block, guard_rpy
 from ..launch_env import (
     LaunchError,
     detect_environment,
@@ -371,6 +372,11 @@ def _editor_screen_sources() -> list[Path]:
     return sorted(_EDITOR_SCREENS_RESOURCE.glob("*.rpy"))
 
 
+def bridge_payload() -> bytes:
+    """The injected bridge script, its builtins and imports bound to private names (guard.py)."""
+    return guard_block(_BRIDGE_RESOURCE.read_text(encoding="utf-8")).encode("utf-8")
+
+
 def _editor_payload() -> bytes:
     """The single artifact injected into the game, built from every source file.
 
@@ -378,10 +384,12 @@ def _editor_payload() -> bytes:
     path — the whole ownership contract stays as narrow as it was — while the
     sources stay split for the people writing them.
     """
-    parts = [_EDITOR_RESOURCE.read_bytes()]
+    parts = [_EDITOR_RESOURCE.read_text(encoding="utf-8")]
     for path in _editor_screen_sources():
-        parts.append(b"\n\n" + path.read_bytes())
-    return b"".join(parts)
+        parts.append("\n\n" + path.read_text(encoding="utf-8"))
+    # The editor's screens and later blocks use the imports of its earlier
+    # blocks as store names, so only builtins are made private.
+    return guard_rpy("".join(parts), imports=False).encode("utf-8")
 
 
 def _editor_asset_sources() -> list[tuple[str, Path]]:
@@ -482,11 +490,25 @@ def _existing_paths(root: Path) -> list[Path]:
     if not root.exists():
         return []
     paths: list[Path] = []
-    for current, _directories, filenames in os.walk(root):
+    for current, directories, filenames in os.walk(root):
         base = Path(current)
         paths.append(base)
         paths.extend(base / name for name in filenames)
+        # os.walk lists a link to a folder among the folders and never enters
+        # it, so it would otherwise be missing from the receipt.
+        paths.extend(base / name for name in directories if (base / name).is_symlink())
     return paths
+
+
+def _entry_gone(path: Path) -> bool:
+    """Whether the entry itself is gone; a dangling link left behind is not."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _deletion_receipt(project_root: Path, path: Path) -> str:
@@ -718,7 +740,7 @@ class BridgeSession:
             except Exception:
                 removed_all = False
                 for path in sorted(known_paths, key=lambda item: len(item.parts), reverse=True):
-                    if not path.exists():
+                    if _entry_gone(path):
                         removed.append(_deletion_receipt(self._project_root, path))
             else:
                 removed.append(_deletion_receipt(self._project_root, cleanup_target))
@@ -986,7 +1008,7 @@ def _launch_after_project_lock(
                 editor_assets, editor_font_relative = _prepare_editor_asset_payloads()
             materialized = allocate_and_materialize(
                 project,
-                bridge_payload=_BRIDGE_RESOURCE.read_bytes(),
+                bridge_payload=bridge_payload(),
                 include_session_init=bool(savedir_path),
                 editor_payload=editor_payload,
                 editor_asset_files=editor_assets,

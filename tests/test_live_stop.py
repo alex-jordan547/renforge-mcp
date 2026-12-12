@@ -221,6 +221,27 @@ def test_stop_game_issues_authenticated_quit_when_bridge_alive(
     assert client.control_calls == ["quit"]
 
 
+def test_stop_game_failure_still_names_the_files_it_deleted(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from renforge.bridge import launcher as launcher_module
+
+    project = _make_project(tmp_path, with_ready_bridge=True)
+    _patch_bridge_client(monkeypatch, _QuitClient())
+
+    def remove_then_fail(_root, *, removed, **_kwargs):
+        removed.append("game/renforge_bridge.rpy")
+        raise OSError("locked")
+
+    monkeypatch.setattr(launcher_module, "remove_bridge_artifacts", remove_then_fail)
+
+    result = live.stop_game(str(project))
+
+    assert result["ok"] is False
+    assert result["files_deleted"] == ["game/renforge_bridge.rpy"]
+
+
 def test_stop_game_ignores_legacy_bridge_metadata_without_live_client(
     tmp_path: Path,
     monkeypatch,
@@ -454,6 +475,34 @@ def test_an_isolated_launch_reuses_an_isolated_external_game(tmp_path: Path, mon
     }
 
 
+@pytest.mark.parametrize("relative", ["home", "save_locations"])
+def test_an_isolated_launch_refuses_an_external_game_reporting_a_relative_location(
+    tmp_path: Path, monkeypatch, relative: str
+) -> None:
+    # The game resolves a relative path against its own working directory, so
+    # one that lands in a session root from the server's proves nothing.
+    _host_home(tmp_path, monkeypatch)
+    session = tmp_path / "renforge-session-x"
+    for path in (session / "saves", session / "home"):
+        path.mkdir(parents=True)
+    info = {
+        "savedir": str(session / "saves"),
+        "home": str(session / "home"),
+        "save_locations": [str(session / "saves")],
+    }
+    if relative == "home":
+        info["home"] = "renforge-session-x/home"
+    else:
+        info["save_locations"] = ["renforge-session-x/saves"]
+    monkeypatch.chdir(tmp_path)
+
+    result = _external_reuse(tmp_path, monkeypatch, _InfoClient(info), savedir="temporary")
+
+    assert result["ok"] is False
+    assert result["code"] == "SESSION_ISOLATION_MISMATCH"
+    assert result["existing_exposes_user_saves"] is True
+
+
 def test_an_isolated_launch_refuses_an_external_game_that_also_uses_game_saves(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -551,6 +600,22 @@ def test_launch_reuses_owned_session_only_when_editor_mode_matches(tmp_path: Pat
     assert live._SESSIONS[key] is session
     assert session.close_calls == 0
     live._SESSIONS.pop(key, None)
+
+
+@pytest.mark.parametrize("display", ["none", " None "])
+def test_a_reused_session_refuses_display_none_as_a_fresh_launch_does(tmp_path: Path, display: str) -> None:
+    """Ren'Py needs a display surface; reuse must not report success for a launch that could never start."""
+    project = _make_project(tmp_path)
+    key = live._key(project)
+    session = _OwnedRunningSession(editor=True)
+    live._SESSIONS[key] = session
+    try:
+        refused = live.launch_game(str(project), editor=True, display=display)
+        assert refused["ok"] is False and refused["code"] == "DISPLAY_UNAVAILABLE", refused
+        assert refused["ready"] is False
+        assert live._SESSIONS[key] is session and session.close_calls == 0
+    finally:
+        live._SESSIONS.pop(key, None)
 
 
 def test_an_isolated_launch_is_not_handed_a_game_using_the_players_saves(

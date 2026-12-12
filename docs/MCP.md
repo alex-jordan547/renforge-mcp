@@ -138,6 +138,16 @@ with a short public-tool `agent_workflow` and a pointer to
 [docs/LIVE_EDITOR.md](LIVE_EDITOR.md). Use only public MCP tools with the
 editor — never private test-only `editor_task0_*` handlers.
 
+## Runtime compatibility
+
+On Ren'Py 8.0-8.2 the character callbacks do not carry the line, so the
+bridge reports it as the say statement wrote it: `[...]` interpolations are
+left unsubstituted (`"Hello, [name]."`), since substituting them again would
+run the game's expressions a second time. For `extend` it reports the
+previous line, the interjection and the extension. If a Python call to
+`renpy.say` leaves the raw line empty, the bridge omits `dialogue` until it
+knows the current line. 8.3 and later report the displayed line.
+
 ## Save isolation
 
 Isolation is **opt-in**. Pass `savedir="temporary"` to a launch, or set
@@ -172,6 +182,16 @@ a fresh temporary directory starts empty, while `existing` and explicit paths
 retain their state. Requesting `empty` with a reused save directory is rejected
 before files are touched. The former marker-only `copy` and `fixture` persistent
 modes are removed; import selected save slots explicitly instead.
+
+One-shot SDK commands (dashboard lint, `renforge_validate` shadow lint,
+compile dumps for graph inspection, and the translation and dialogue tools)
+always run this way, whatever the launch defaults: Ren'Py writes a game's
+persistent data whenever it starts, `lint` included, so each run gets a
+disposable HOME, a single disposable save location (reapplied before persistent
+data loads, so a game whose `python early` sets `config.savedir` still reads
+none of the player's), and a disposable `RENPY_MULTIPERSISTENT`, all removed
+when the command ends. The save adapter, like the dump adapter, ships as a `.rpe` zip, the
+extension form every Ren'Py 8 loads (`.rpe.py` loads only from 8.3).
 
 This is game-state isolation for ordinary Ren'Py operations. It adds no OS
 sandbox, namespace, mount, network restriction, or arbitrary-Python containment.
@@ -347,7 +367,10 @@ later diff or translation estimate. The save call creates a named checkpoint
 before selecting Branch B; use
 `renforge_saves(project_path=project, action="load", slot="branch-a")` to return
 to it. A successful load reply includes `restored_label` so the agent can
-attribute the restored state before polling again. `renforge_wait_until`
+attribute the restored state before polling again. On Ren'Py 8.0 and 8.1 a
+load restarts the engine into the save, so the reply carries
+`restarting: true` and a null `restored_label`; read the label once the game
+answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
 120 seconds.
 
@@ -522,7 +545,7 @@ guards: each capture hashes a new frame.
 | `renforge_advance` | Advance the current dialogue. |
 | `renforge_control` | Run one action: `advance`, `rollback`, `toggle_skip`, `toggle_auto`, `toggle_afm`, `game_menu`, `hide_windows`, `quick_save`, `quick_load`, `reload_script`, `restart_interaction`, or `quit`. Emits correlated business events; `wait_for_effect=true` waits for the matching event. |
 | `renforge_send_input` | Send exactly one `text`, named `key`, or logical-coordinate `scroll` operation. Text posts character-by-character events to a focused Ren'Py `Input`; `submit=true` presses Enter. Supported keys include `enter`, `esc`, arrows, `pageup`, `pagedown`, `backspace`, `delete`, `home`, `end`, `space`, `tab`, and `f1`-`f12`. Scroll uses `{"x": ..., "y": ..., "direction": "up"|"down", "amount": 1}`. |
-| `renforge_saves` | Run `save`, `load`, `list`, `list_user`, or `import` for named slots. `list` reads the running session; `list_user` observes host slots without a running game; `import` copies selected host slots (`slot`, `slots`, or a glob `pattern`) into a session launched with `savedir=temporary` (any other session, including `savedir=<path>`, is refused with `SAVE_IMPORT_NOT_ISOLATED`). `import` returns `imported` (`name`, `files`, `directory` per slot), `missing` (requested names with no host slot), and `refused` (`name`, `file`, `reason`) for each slot file it would not copy: `reason` is `link`, `not_regular`, `too_large`, or `unreadable`, and `file` is null when the slot's whole host folder was refused because it was swapped for a link. A slot counts as imported only when its save file was copied (its `.save.json` sidecar is copied only with it), and `ok` is false with `NO_MATCHING_SAVE_SLOTS` when nothing was. Save/load require `slot`; save accepts optional `extra_info`; load returns `restored_label`; `list` accepts an optional `regexp` (applied by Ren'Py) and `list_user` an optional glob `pattern`; both return `name`, `extra_info`, and `mtime` without screenshots. |
+| `renforge_saves` | Run `save`, `load`, `list`, `list_user`, or `import` for named slots. `list` reads the running session; `list_user` observes host slots without a running game; `import` copies selected host slots (`slot`, `slots`, or a glob `pattern`) into a session launched with `savedir=temporary` (any other session, including `savedir=<path>`, is refused with `SAVE_IMPORT_NOT_ISOLATED`). `import` returns `imported` (`name`, `files`, `directory` per slot), `missing` (requested names with no host slot), and `refused` (`name`, `file`, `reason`) for each slot file it would not copy: `reason` is `link`, `not_regular`, `too_large`, or `unreadable`, and `file` is null when the slot's whole host folder was refused because it was swapped for a link. A slot counts as imported only when its save file was copied (its `.save.json` sidecar is copied only with it), and `ok` is false with `NO_MATCHING_SAVE_SLOTS` when nothing was. Save/load require `slot`, a slot name such as `1-1` or `quick-1`: one that is a path (absolute, with a drive, a `/` or `\` separator, a `:` (Windows stream syntax), or `.`/`..`) is refused with `SAVE_SLOT_INVALID` before the game is asked, since Ren'Py would join it onto its save folder; save accepts optional `extra_info`; load returns `restored_label`; `list` accepts an optional `regexp` (applied by Ren'Py) and `list_user` an optional glob `pattern`; both return `name`, `extra_info`, and `mtime` without screenshots. |
 | `renforge_screenshot` | Capture a frame; width, height, crop, scale, and `grid`/`rulers`/`crosshair` overlays are optional. Passing only one of `width`/`height` keeps the game's aspect ratio. |
 
 ### Choices and user interface
@@ -554,7 +577,7 @@ guards: each capture hashes a new frame.
 | `renforge_eval` | Evaluate a Python expression in `store`. Use for diagnosis and development only. Open-world: requires `authorize=true` when `RENFORGE_POLICY=enforce`. |
 | `renforge_inspect_screen` | Inspect whether a screen is active and, when shown, return its layer, JSON-safe scope, and passed arguments. |
 | `renforge_get_var` | Read a store variable. |
-| `renforge_set_var` | Write a store variable. |
+| `renforge_set_var` | Write a store variable; the name must be a Python identifier that is not a keyword. |
 | `renforge_poll_events` | Read label, dialogue, exception, and business events (`quick_save.completed`, `skip.stopped`, …) from a cursor. Events may carry `correlation_id` and `timestamp`. |
 | `renforge_get_errors` | Read recent bridge errors or bounded crash-file tails with mtimes and exit code when tracked. |
 | `renforge_wait_until` | Wait for exactly one `label`, `screen`, or `expr` condition with bounded `timeout` (maximum 120 seconds) and polling `interval`. Returns compact state by default (`state_profile=interaction`); pass `include` for extra fields and `state_profile=full` only when needed. |

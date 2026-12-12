@@ -2392,6 +2392,33 @@ def test_shadow_lint_failure_is_not_success(tmp_path: Path) -> None:
     assert "lint-failed" in result.stderr
 
 
+def test_shadow_lint_runs_with_a_disposable_home_and_save_location(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py writes persistent data on every start, lint included; shadow lint must not reach the player's."""
+    import renforge.editor.shadow as shadow
+    from renforge.save_isolation import TOOL_SAVES_ADAPTER_FILENAME
+    from renforge.util.subprocess import CommandResult
+
+    project, _source = _make_project(tmp_path)
+    shadow_root = tmp_path / "shadow-env"
+    shadow_root.mkdir()
+    seen: dict[str, Any] = {}
+
+    def _run(command, *, timeout, max_output_bytes=None, env=None):
+        seen["env"] = dict(env or {})
+        seen["adapter"] = Path(env["RENPY_SEARCHPATH"].split("::", 1)[0]) / TOOL_SAVES_ADAPTER_FILENAME
+        seen["adapter_existed"] = seen["adapter"].is_file()
+        return CommandResult(command=tuple(command), returncode=0, stdout="", stderr="", timeout=timeout,
+                             cwd=None, env=None, timed_out=False)
+
+    monkeypatch.setattr(shadow, "run_command", _run)
+    shadow.run_shadow_lint(project, _make_sdk(tmp_path), shadow_root=shadow_root, timeout=15)
+
+    assert Path(seen["env"]["HOME"]) != Path.home()
+    assert seen["env"]["RENFORGE_SAVEDIR"]
+    assert seen["adapter_existed"] is True
+    assert not Path(seen["env"]["HOME"]).exists()  # removed when the run ends
+
+
 def test_shadow_lint_command_requests_error_exit_code(monkeypatch, tmp_path: Path) -> None:
     import renforge.editor.shadow as shadow
     from renforge.util.subprocess import CommandResult
@@ -2401,7 +2428,7 @@ def test_shadow_lint_command_requests_error_exit_code(monkeypatch, tmp_path: Pat
     shadow_root.mkdir()
     commands: list[list[str]] = []
 
-    def _run(command, *, timeout, max_output_bytes=None):
+    def _run(command, *, timeout, max_output_bytes=None, env=None):
         commands.append(list(command))
         assert max_output_bytes == shadow.MAX_DIAGNOSTICS_BYTES
         return CommandResult(
@@ -5596,13 +5623,15 @@ def test_editor_save_receipt_reads_only_a_completed_commit() -> None:
     view = _editor_public_view(raw, action="save", frame_id="frame-1")
     assert "files_touched" not in view
 
-    already_prefixed = {
+    # The record is always game-relative, so game/game/hud.rpy is stored
+    # as game/hud.rpy and must not be mistaken for game/hud.rpy itself.
+    nested_game_folder = {
         "last_commit_status": {
             "state": "committed",
-            "source_relative_path": "game/screens.rpy",
+            "source_relative_path": "game/hud.rpy",
         }
     }
-    assert _editor_saved_paths(already_prefixed) == ["game/screens.rpy"]
+    assert _editor_saved_paths(nested_game_folder) == ["game/game/hud.rpy"]
     assert _editor_saved_paths({"last_commit_status": {"state": "failed"}}) == []
     assert _editor_saved_paths({"last_commit_status": None}) == []
 

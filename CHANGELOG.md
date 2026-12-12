@@ -14,6 +14,8 @@ versioning.
 
 ### Fixed
 
+- The dashboard returns its structured 400 for a rejected value nested
+  deeper than Python's recursion limit.
 - `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
   with no colon after the line number) and reports their file and line.
   Previously such a line was dropped, unless its text happened to contain
@@ -26,6 +28,110 @@ versioning.
   lint whose child process keeps the pipes open keeps its output. A lint that
   times out keeps the stderr written before the timeout message.
 - On Windows a `staged` key spelled `Game/...` names the project's `game/` file.
+- A running game is never treated as isolated when it reports a relative save
+  location or HOME, or uses a `renforge-session-*` folder that is a link or
+  (on POSIX) belongs to another user.
+- Save listing reads `config.save_directory` only from regular scripts in
+  `game/`, and save import stops reading a `slots` list one name past the cap.
+- Stop and Live Editor receipts name exactly the files deleted or written,
+  including after a failed cleanup and for files under `game/game/`.
+- No-follow file operations work under an ancestor folder that can be
+  traversed but not listed on systems with `O_PATH` or `O_SEARCH`.
+- The activity journal keeps its entries and sidecar in two edge cases, and
+  `renforge_launch_status` drops a language-mismatch message once it is fixed.
+- Dashboard lint, shadow lint, graph dumps, and the translation and dialogue
+  tools no longer rewrite the player's persistent data: each run gets a
+  disposable HOME, save location, and `RENPY_MULTIPERSISTENT`.
+- Graph inspection loads its dump adapter before Ren'Py 8.3 too: the adapters
+  now ship as `.rpe` zips, which every Ren'Py 8 loads.
+- Saving a game with the bridge injected no longer fails with "cannot pickle
+  '_thread.lock' object".
+- A game whose store shadows a builtin or one of the bridge's imports (such as
+  `define id = Character(...)`) no longer breaks the bridge. Names Ren'Py
+  itself rebinds in the store, such as `eval` and `str`, are still read from
+  the store.
+- Start, Back, Quit, Load, Main Menu, and End Replay buttons clicked through
+  `renforge_click_element` or `renforge_click_at`, and
+  `renforge_saves(action="load")` on Ren'Py 8.0 and 8.1, reach the engine
+  instead of reporting an error.
+- The bridge starts on Ren'Py 8.0 and records dialogue on 8.0-8.2.
+- The dashboard answers malformed requests with a 400 naming the field
+  instead of acting on a coerced value: a boolean, non-numeric or
+  out-of-range launch `timeout` (a huge integer was a 500), an unknown
+  `display`/`audio` (a typo fetched the SDK before failing), a missing,
+  blank or whitespace-only `expr`, a set-var `name` that is not a Python
+  identifier or is a keyword, a screenshot size that is not a non-negative integer, a
+  choice `index` that is not a non-negative integer or a blank choice
+  `text` alone (which matched every choice; beside a valid `index` it is
+  ignored), and an unknown control action. `/api/warp` and
+  `/api/screenshot` no longer coerce their input: they refuse a `null`,
+  empty or non-string `version`/`display`/`audio`, a non-boolean
+  `cleanup_on_stop` (`"false"` became true), a numeric-string `timeout`,
+  and a `null`, string, float or boolean size, with the same checks as
+  `/api/live/launch`. A launch `timeout` of zero or less means the default
+  deadline, as for `renforge_launch`, and `{"warp": ""}` on
+  `/api/live/launch` no longer restarts the running game.
+- `renforge_set_var` refuses a name that is not a Python identifier or is
+  a keyword. The bridge stored `""`, a dotted name or `class` under that
+  literal name, changed nothing the game reads, and reported success. Its
+  schema and the scenario `set` step's declare the rule. A scenario `set`
+  step now fails when a write is refused, and writes nothing when any of
+  its names is refused; an `advance` step fails on a count outside its
+  schema (`"3"`, `0`, `2.9`) or an object with a key other than `count`
+  instead of advancing once.
+- A launch with `display="none"` is refused with `DISPLAY_UNAVAILABLE` also
+  when a running game would be reused; before, only a fresh launch refused
+  it, and reuse reported success. The dashboard refuses it up front with
+  `launch_display_invalid`.
+- Every error code the dashboard server returns has a dashboard message,
+  in English and Chinese: 11 existing codes showed the generic "Unexpected
+  error", and the 5 codes added above have messages too.
+- Project scans no longer follow links out of an untrusted game folder.
+  A scan follows a symlink or junction under `game/` only when its target
+  resolves inside `game/` and, for a file, its name ends in `.rpy`; every
+  other link, and a `game/` that resolves outside the project, to the
+  project folder itself or into its `.renforge` state, is skipped.
+  This holds for `renforge_scan_project`, `renforge_assets`,
+  `renforge_find_references`, `renforge_languages`, the save-folder lookup
+  behind `list_user` and `import`, and the dashboard's script list, story
+  map, file view and translation strings. `renforge_assets` reads no
+  asset, so it lists a linked asset under its link name when the link
+  leads to a file inside `game/`, whatever its name; it reports a refused
+  `game/` as not scanned rather than missing. `renforge_find_references`
+  returned whole lines of the file a linked `.rpy` pointed to. A link from
+  `game/` to a script elsewhere in the project, such as a shared folder, is
+  no longer read either, so its labels are not found and jumps to them
+  show as unresolved; the file view no longer serves an in-`game/` link
+  to a file that is not a script. Dangling and looping links are left out of the scan results,
+  and each folder is walked once (under its own path when it is also
+  reachable without a link), so links cannot multiply a scan's work. The
+  junction check is RenForge's own: `os.walk` and pathlib may enter a
+  junction, depending on the Python version. Project readers open files
+  through directory handles so a replacement link cannot redirect a read.
+  Windows scans can list OneDrive placeholders, but reading a script
+  requires a local path free of reparse points after resolving links.
+  The scans also list only names ending in lower-case
+  `.rpy`, as Ren'Py loads them (pathlib's glob matched `Other.RPY` on
+  Windows).
+- The dashboard story map is rebuilt when `game/`, or a script link in it,
+  is pointed at other files of the same size and modification time; it
+  showed the previous scripts and labels.
+- A `save` or `load` slot that is a path rather than a slot name (absolute,
+  with a drive, a `/` or `\` separator, a NUL, a `:` (on Windows
+  `page:name` writes a stream of the file `page`), or `.`/`..`) is refused with
+  `SAVE_SLOT_INVALID` before the game is asked, by `renforge_saves` and by
+  the bridge itself; a scenario `save` or `load` step fails with the same
+  message before the request. Ren'Py joins the slot onto its
+  save folder, so such a slot read or wrote any folder, the player's own
+  saves included.
+- `renforge_generate_translations`, `renforge_translation_stats` and
+  `renforge_export_dialogue` refuse a `language` that is not a Ren'Py
+  language name with `LANGUAGE_INVALID` before looking up an SDK or running
+  Ren'Py, which joins
+  it into `game/tl/<language>/` unchecked, so `../..` wrote translation
+  files outside the project. The dashboard's translation routes refuse it
+  with `translation_language_invalid`, and `renforge_languages` no longer
+  lists a `game/tl/` folder with such a name.
 
 ## [0.7.6] - 2026-11-18
 

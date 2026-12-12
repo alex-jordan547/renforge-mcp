@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import keyword
 from typing import Any
 
 from .captures import capture_name_json_schema
@@ -78,6 +79,15 @@ def _oneof_present(
 
 
 _CAPTURE_NAME_SCHEMA = capture_name_json_schema()
+# A store variable name: a Python identifier that is not a keyword (see
+# live.is_variable_name). The pattern is exact on ASCII and lets any
+# non-ASCII character through, so it never refuses a Unicode identifier;
+# the runtime check settles those.
+_VARIABLE_NAME_SCHEMA = {
+    "type": "string",
+    "pattern": r"^(?:[A-Za-z_]|[^\x00-\x7F])(?:[A-Za-z0-9_]|[^\x00-\x7F])*$",
+    "not": {"enum": list(keyword.kwlist)},
+}
 _SCREENSHOT_PARAMETER_SCHEMAS = {
     "width": {"minimum": 0},
     "height": {"minimum": 0},
@@ -132,7 +142,7 @@ _WAIT_UNTIL_ONEOF = [
 
 def _scenario_step_schema(action: str) -> dict[str, Any]:
     payloads: dict[str, dict[str, Any]] = {
-        "set": {"type": "object", "minProperties": 1},
+        "set": {"type": "object", "minProperties": 1, "propertyNames": _VARIABLE_NAME_SCHEMA},
         "eval": {
             "oneOf": [
                 {"type": "string", "minLength": 1},

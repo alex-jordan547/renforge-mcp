@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import inspect
+import keyword
 import math
 import os
 import threading
@@ -32,7 +33,7 @@ from ..bridge.launcher import (
 from ..captures import validate_capture_name, write_project_capture
 from ..effect_wait import expected_events_for_action
 from ..effect_wait import wait_for_effect as _wait_for_business_effect
-from ..launch_env import LaunchError
+from ..launch_env import LaunchError, display_none_error
 from ..project import RenpyProject
 from ..save_isolation import (
     apply_launch_isolation_defaults,
@@ -51,6 +52,7 @@ from ..save_isolation import (
     SAVES_DIRNAME,
     select_host_slots,
     selector_error,
+    slot_name_error,
 )
 from ..sdk import get_or_install_sdk
 from ..state_compact import (
@@ -361,6 +363,9 @@ def _launch_task_status(task: _LaunchTask) -> dict[str, Any]:
                 if key in launch_result:
                     result[key] = launch_result[key]
             _apply_ready_language(result, task.requested_language)
+            if launch_result.get("language_applied") is False and result.get("language_applied") is not False:
+                # That launch's message was the language mismatch, which no longer holds.
+                result.pop("message", None)
             return result
         except Exception:
             # Stale ready: initiate close and report closing/failure.
@@ -638,20 +643,27 @@ def _external_exposed_components(report: dict[str, Any]) -> frozenset[str]:
 
     HOME is isolated only when the bridge reports one inside a session root;
     saves only when it lists save locations and every one is inside a session
-    root. Anything unreported or unresolvable counts as the player's.
+    root. Anything unreported or unresolvable counts as the player's, and so
+    does a relative path: the game resolves it against its own working
+    directory, not the server's.
     """
     exposed: set[str] = set()
     home = report.get("home")
-    if not (isinstance(home, str) and home and path_in_session_root(home)):
+    if not _reported_in_session_root(home):
         exposed.add(HOME_COMPONENT)
     locations = report.get("save_locations")
     if not (
         isinstance(locations, list)
         and locations
-        and all(isinstance(item, str) and item and path_in_session_root(item) for item in locations)
+        and all(_reported_in_session_root(item) for item in locations)
     ):
         exposed.add(SAVEDIR_COMPONENT)
     return frozenset(exposed)
+
+
+def _reported_in_session_root(value: Any) -> bool:
+    """Whether a path a running game reported is absolute and in a session root."""
+    return isinstance(value, str) and bool(value) and Path(value).is_absolute() and path_in_session_root(value)
 
 
 def _isolation_mismatch(
@@ -772,6 +784,11 @@ def launch_game(
             "message": state_error,
             "error": state_error,
         }
+    # A fresh launch refuses display='none' in resolve_display_strategy; a
+    # reused game must not report success for it either. Both use
+    # display_none_error, so the two replies cannot drift.
+    if isinstance(display, str) and display.strip().casefold() == "none":
+        return {**display_none_error().to_dict(), "ready": False}
 
     key = _key(project.root)
     existing = _SESSIONS.get(key)
@@ -1272,6 +1289,8 @@ def stop_external_game(project_path: str, *, timeout: float = 5.0) -> dict:
             "ok": False,
             "error": f"{type(exc).__name__}: {exc}",
             "was_running": True,
+            # A partial removal still deleted these; a retry cannot name them.
+            "files_deleted": removed,
         }
     finally:
         lock.release()
@@ -1524,6 +1543,11 @@ def _saves_argument_error(
     if action in {"save", "load"}:
         if not isinstance(slot, str) or not slot.strip():
             return {"ok": False, "error": "slot is required for action '%s'" % action}
+        slot_error = slot_name_error(slot)
+        if slot_error is not None:
+            # Ren'Py joins the slot onto its save folder, so a path would
+            # reach any folder (the player's saves included).
+            return {"ok": False, "code": "SAVE_SLOT_INVALID", "error": slot_error}
         if slots is not None:
             return {"ok": False, "error": "slots is only valid for action 'import'"}
     elif action == "import":
@@ -1940,7 +1964,8 @@ def _editor_saved_paths(raw: dict[str, Any]) -> list[str]:
 
     Editor transaction records store ``source_relative_path`` relative to the
     ``game/`` directory (for example ``screens.rpy``). Every receipt is
-    project-relative, so add the ``game/`` base unless it is already present.
+    project-relative, so always add the ``game/`` base: ``game/hud.rpy`` is
+    the file ``game/game/hud.rpy``.
     A record that is absolute or escapes its own base is not a shape this
     contract can describe, so no receipt is emitted rather than a guessed one.
     """
@@ -1956,8 +1981,6 @@ def _editor_saved_paths(raw: dict[str, Any]) -> list[str]:
     parts = normalized.split("/")
     if not normalized or normalized.startswith("/") or ":" in parts[0] or ".." in parts:
         return []
-    if normalized.startswith("game/"):
-        return [normalized]
     return ["game/" + normalized]
 
 
@@ -2277,7 +2300,18 @@ def get_var(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: {"ok": True, "value": c.get_var(name)})
 
 
+def is_variable_name(name: Any) -> bool:
+    """True for a name game code can read as a store variable.
+
+    The bridge setattr()s any string on the store, so "a.b" or "class" would
+    be written under that literal name and change nothing the game reads.
+    """
+    return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+
+
 def set_var(project_path: str, name: str, value: Any) -> dict:
+    if not is_variable_name(name):
+        return {"ok": False, "error": "name must be a Python identifier that is not a keyword", "name": name}
     return _with_client(project_path, lambda c: c.set_var(name, value))
 
 
@@ -2653,8 +2687,17 @@ def run_scenario(
             if action == "set":
                 if not isinstance(payload, dict):
                     raise ValueError("set payload must be an object of name→value")
+                # Check every name first, so a refused name writes nothing.
+                bad_names = [name for name in payload if not is_variable_name(name)]
+                if bad_names:
+                    raise ValueError(
+                        "not a variable name (a Python identifier that is not a keyword): %s"
+                        % ", ".join(map(repr, bad_names))
+                    )
                 for var_name, var_value in payload.items():
-                    set_var(project_path, str(var_name), var_value)
+                    reply = set_var(project_path, var_name, var_value)
+                    if not reply.get("ok"):
+                        raise RuntimeError(reply.get("error") or "set %s failed" % var_name)
                 last_action = "set(%s)" % ", ".join(str(k) for k in payload)
                 step_result["status"] = "passed"
             elif action == "eval":
@@ -2697,12 +2740,15 @@ def run_scenario(
                 step_result["status"] = "passed"
                 last_action = "click_at(%s,%s)" % (coords.get("x"), coords.get("y"))
             elif action == "advance":
-                count = 1
+                # Schema: null, an integer >= 1, or {"count": integer >= 1}.
                 if isinstance(payload, dict):
-                    count = int(payload.get("count") or 1)
-                elif isinstance(payload, (int, float)) and not isinstance(payload, bool):
-                    count = int(payload)
-                for _ in range(max(1, count)):
+                    # A misspelt key would otherwise advance once, silently.
+                    count = payload.get("count", 1) if set(payload) <= {"count"} else None
+                else:
+                    count = 1 if payload is None else payload
+                if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                    raise ValueError('advance takes null, an integer >= 1, or {"count": integer >= 1}')
+                for _ in range(count):
                     reply = advance(project_path)
                     if not reply.get("ok", True) and reply.get("error"):
                         raise RuntimeError(reply.get("error"))

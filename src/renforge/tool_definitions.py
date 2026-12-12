@@ -14,6 +14,7 @@ from .tool_schema import (
     _SCROLL_SCHEMA,
     _SEND_INPUT_ONEOF,
     _STATE_PROFILES,
+    _VARIABLE_NAME_SCHEMA,
     _WAIT_UNTIL_ONEOF,
     _enum,
     _limits,
@@ -74,7 +75,9 @@ _ISOLATION_PARAMETERS = {
     "home": (
         "Process HOME for the launched game. Omitted, empty, or `auto` follows "
         "`savedir`: a private directory for `savedir=temporary`, so preferences "
-        "and `~/.renpy` writes miss the user's files, otherwise the host HOME. "
+        "and `~/.renpy` writes miss the user's files; the host HOME for "
+        "`savedir=existing`; and for a `savedir` path what `RENFORGE_ISOLATION` "
+        "selects (the host HOME unless it is `temporary`). "
         "Pass `temporary` or `existing` to choose explicitly. Any other non-empty "
         "value is an explicit HOME path."
     ),
@@ -927,9 +930,13 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active live session.",
-            "name": "Variable name to set.",
+            "name": (
+                "Store variable to set: a Python identifier that is not a keyword. A dotted name such as `a.b` "
+                "is refused."
+            ),
             "value": "Value to write to the variable (JSON-compatible serializable object).",
         },
+        parameter_schemas={"name": _VARIABLE_NAME_SCHEMA},
     ),
     "renforge_get_var": ToolDefinition(
         description=(
@@ -1122,7 +1129,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Project root of the live session.",
             "steps": (
                 "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, "
-                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`."
+                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`. A `set` step maps "
+                "store variable names (Python identifiers that are not keywords) to values and writes nothing if any "
+                "name is refused."
             ),
             "name": "Scenario name used for logs and output grouping.",
             "timeout": "Total finite wall-time budget from 0 through 600 seconds.",
