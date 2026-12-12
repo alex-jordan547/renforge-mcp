@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import stat
 import sys
+import tempfile
 import types
 import zipfile
 from pathlib import Path
@@ -198,9 +199,16 @@ def test_run_native_dump_injects_adapter_without_touching_sdk(
     assert not seen["adapter_dir"].exists()
 
 
+@pytest.mark.parametrize("separator_in_temp", [False, True])
 def test_run_native_dump_prepends_adapter_to_existing_searchpath(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, separator_in_temp: bool,
 ) -> None:
+    if separator_in_temp:
+        if sys.platform == "win32":
+            pytest.skip("Windows forbids colons in folder names")
+        custom = tmp_path / "temp::dir"
+        custom.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(custom))
     monkeypatch.setenv("RENPY_SEARCHPATH", "/already/there")
     seen: dict[str, str] = {}
 

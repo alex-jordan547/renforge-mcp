@@ -1236,6 +1236,17 @@ def write_renpy_extension(path: Path, source: str) -> Path:
     return path
 
 
+def adapter_workspace(prefix: str) -> tempfile.TemporaryDirectory[str]:
+    """Keep each adapter in a single Ren'Py search path entry."""
+    directory = tempfile.gettempdir()
+    if "::" in directory:
+        # Ren'Py splits on :: without escaping. Never launch without the adapter.
+        if os.name != "posix":
+            raise ValueError("Ren'Py requires a temporary directory without '::'")
+        directory = "/tmp"
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=directory, ignore_cleanup_errors=True)
+
+
 @contextmanager
 def renpy_tool_environment() -> Iterator[dict[str, str]]:
     """Environment for a one-shot Ren'Py command run against a game.
@@ -1248,7 +1259,7 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
     disposable ``RENPY_PATH_TO_SAVES`` and ``RENPY_MULTIPERSISTENT``, all removed when the block exits. Callers that need their own
     ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-tool-", ignore_cleanup_errors=True) as root:
+    with adapter_workspace("renforge-tool-") as root:
         base = Path(root)
         adapter_dir = base / "adapter"
         adapter_dir.mkdir()

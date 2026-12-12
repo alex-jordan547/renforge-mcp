@@ -33,12 +33,11 @@ already strings. The pinned default SDK is 8.5.3; compatible 8.4.1+ and
 from __future__ import annotations
 
 import json
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from .project import RenpyProject
-from .save_isolation import renpy_tool_environment, write_renpy_extension
+from .save_isolation import adapter_workspace, renpy_tool_environment, write_renpy_extension
 from .sdk import RenpySdk
 from .util.subprocess import run_command
 
@@ -108,7 +107,7 @@ def run_native_dump(sdk: RenpySdk, project: RenpyProject, *, timeout: int = 180)
     The dump subprocess receives an isolated ``.rpe`` adapter on
     ``RENPY_SEARCHPATH``. SDK files under ``sdk.root`` are never modified.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-dump-", ignore_cleanup_errors=True) as work_home:
+    with adapter_workspace("renforge-dump-") as work_home:
         # The adapter folder goes on RENPY_SEARCHPATH; the output folder must
         # not, so the two are siblings. Leaving the block removes both, along
         # with the <out>.new partial Ren'Py leaves when it is cut off.
