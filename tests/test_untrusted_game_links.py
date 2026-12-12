@@ -862,3 +862,69 @@ def test_find_references_still_skips_a_link_the_rule_refuses(tmp_path: Path) -> 
     (game / "dangling.rpy").symlink_to(game / "nope.rpy")
     result = find_references(game.parent, "lonely")
     assert result["unused"] is True
+
+
+def test_scan_and_dashboard_open_canonical_scripts_at_pinned_directories(tmp_path, monkeypatch):
+    game = _game(tmp_path / "project")
+    opened = []
+    original = files.open_regular_at_nofollow
+
+    def record(directory, name):
+        opened.append((directory, name))
+        return original(directory, name)
+
+    monkeypatch.setattr(files, "open_regular_at_nofollow", record)
+    assert scan_project(str(game.parent))["files"][0]["line_count"] == 3
+    assert find_references(game.parent, "visible")["occurrences"]
+    assert resolve_game_file_path(game.parent, "game/script.rpy")["ok"]
+    assert opened == [(game.resolve(), "script.rpy")] * 3
+
+
+def test_pinned_reader_requires_a_canonical_parent_but_scans_allow_internal_aliases(tmp_path):
+    game = _game(tmp_path / "project").resolve()
+    folder = game / "parts"
+    folder.mkdir()
+    (folder / "scene.rpy").write_text("label scene_one:\n", encoding="utf-8")
+    _link_folder(game / "alias", folder)
+    alias = game / "alias" / "scene.rpy"
+    with pytest.raises(OSError):
+        files.read_text_nofollow(alias)
+    assert files.read_project_text(alias, game) == "label scene_one:\n"
+
+
+@pytest.mark.parametrize("same_directory", [True, False])
+def test_windows_case_variants_require_matching_directory_identity(monkeypatch, same_directory):
+    from pathlib import PureWindowsPath
+
+    root = PureWindowsPath("C:/project/game")
+    file = PureWindowsPath("C:/project/GAME/script.rpy")
+
+    def identity(folder):
+        return (1, 10) if same_directory or folder.name == "game" else (1, 11)
+
+    monkeypatch.setattr(files, "_folder_id", identity)
+    assert files.resolved_inside(file, root) is same_directory
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_scanner_omits_non_regular_scripts(tmp_path):
+    game = _game(tmp_path / "project")
+    os.mkfifo(game / "pipe.rpy")
+    assert scan_project(str(game.parent))["files"] == [{"file": "game/script.rpy", "line_count": 3}]
+
+
+@needs_symlinks
+def test_find_references_reports_uninspectable_link_target(tmp_path, monkeypatch):
+    game = _game(tmp_path / "project")
+    alias = game / "alias.rpy"
+    alias.symlink_to(game / "script.rpy")
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path.name == alias.name:
+            raise PermissionError("cannot inspect script link")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(PermissionError, match="cannot inspect script link"):
+        find_references(game.parent, "visible")

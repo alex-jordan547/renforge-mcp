@@ -11,7 +11,7 @@ from ..navigation import resolve_warp_target
 from ..project import RenpyProject
 from ..sdk import get_or_install_sdk
 from ..scanner import scan_project
-from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, scan_stat, walk_project
+from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
 
 _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -72,7 +72,7 @@ def resolve_game_file_path(
     except (OSError, RuntimeError) as exc:
         return {"ok": False, "error": f"invalid path: {type(exc).__name__}: {exc}"}
     if (
-        not target.is_relative_to(game_real)
+        not resolved_inside(target, game_real)
         or (leaf_is_link and not target.name.endswith(SCRIPT_SUFFIX))
     ):
         return {"ok": False, "error": "path must be inside game/"}
@@ -89,7 +89,7 @@ def resolve_game_file_path(
         return {"ok": False, "error": f"file is too large ({size} bytes > {max_bytes})"}
 
     try:
-        # Without following a link swapped in at the leaf after the check.
+        # Pin the resolved directories and refuse a replacement link at any level.
         text = read_text_nofollow(target, errors="replace")
     except Exception as exc:
         return {"ok": False, "error": f"cannot read file: {type(exc).__name__}: {exc}"}

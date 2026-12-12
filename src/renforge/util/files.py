@@ -78,6 +78,19 @@ def hash_file_nofollow(path: Path) -> str:
         os.close(fd)
 
 
+def resolved_inside(path: Path, root: Path) -> bool:
+    """Compare canonical paths without conflating case-sensitive Windows siblings."""
+    if not path.is_relative_to(root):
+        return False
+    prefix = path.parts[:len(root.parts)]
+    if prefix == root.parts:
+        return True
+    # Windows path equality folds case even on a case-sensitive directory.
+    # Accept a different spelling only when it names the same directory.
+    identity = _folder_id(root)
+    return identity is not None and _folder_id(Path(*prefix)) == identity
+
+
 def resolves_inside(path: Path, root: Path) -> bool:
     """Whether ``path``, after following links, is ``root`` or inside it.
 
@@ -85,7 +98,7 @@ def resolves_inside(path: Path, root: Path) -> bool:
     that points elsewhere would read files outside the project.
     """
     try:
-        return Path(path).resolve().is_relative_to(Path(root).resolve())
+        return resolved_inside(Path(path).resolve(), Path(root).resolve())
     except (OSError, RuntimeError):
         return False
 
@@ -108,7 +121,7 @@ def game_scan_root(game: Path, project_root: Path) -> Path | None:
         real = Path(game).resolve()
     except (OSError, RuntimeError):
         return None
-    if real == root or not real.is_relative_to(root) or real.is_relative_to(root / PROJECT_STATE_DIR):
+    if real == root or not resolved_inside(real, root) or real.is_relative_to(root / PROJECT_STATE_DIR):
         return None
     # By identity too: on a case-insensitive volume (macOS) ``.RENFORGE`` is
     # the state folder, yet not string-relative to ``.renforge``.
@@ -130,13 +143,20 @@ def _folder_id(path: Path) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if st.st_ino else None
 
 
-def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
-    """Read a regular file as text, refusing symlinks.
+def _open_project_file(path: Path) -> int:
+    """Open an approved canonical path through pinned directory handles."""
+    if os.name != "nt" and not _posix_dir_fd_supported():
+        raise OSError(errno.ENOTSUP, "directory-relative reads unavailable", str(path))
+    try:
+        fd, _opened = open_regular_at_nofollow(path.parent, path.name)
+    except ValueError as exc:
+        raise OSError(errno.ELOOP, "invalid project file path", str(path)) from exc
+    return fd
 
-    Game folders are untrusted: a linked ``.rpy`` must not make RenForge read
-    and report a file elsewhere on the machine. Raises ``OSError`` for links.
-    """
-    fd, _opened = _open_regular_nofollow(Path(path))
+
+def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """Read a canonical regular file, refusing links in every component."""
+    fd = _open_project_file(path)
     # Text mode, like Path.read_text: universal newlines.
     with open(fd, "r", encoding=encoding, errors=errors) as handle:
         return handle.read()
@@ -1080,7 +1100,7 @@ def scan_target(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -
         real = target.resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    if not real.is_relative_to(tree) or (suffix is not None and not real.name.endswith(suffix)):
+    if not resolved_inside(real, tree) or (suffix is not None and not real.name.endswith(suffix)):
         return None
     return real
 
@@ -1095,7 +1115,15 @@ def link_refused(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) 
     """
     if not is_link(Path(path)):
         return False
-    return scan_target(path, tree, suffix=suffix) is None
+    try:
+        real = path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError, RuntimeError):
+        return True
+    except OSError as exc:
+        if _is_loop_error(exc):
+            return True
+        raise
+    return not resolved_inside(real, tree) or (suffix is not None and not real.name.endswith(suffix))
 
 
 def scan_stat(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> os.stat_result | None:
@@ -1135,7 +1163,7 @@ def read_project_lines(
     path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
 ) -> list[str]:
     """:func:`read_project_text` split as ``readlines`` splits it, without holding the whole text as well."""
-    fd, _opened = _open_regular_nofollow(_checked_target(path, tree, suffix))
+    fd = _open_project_file(_checked_target(path, tree, suffix))
     with open(fd, "r", encoding=encoding, errors=errors) as handle:
         return handle.readlines()
 
@@ -1144,7 +1172,15 @@ def _checked_target(path: Path, tree: Path, suffix: str) -> Path:
     target = scan_target(path, tree, suffix=suffix)
     if target is None:
         raise OSError(errno.EACCES, "path leads out of the scanned folder", str(path))
-    return target
+    # A walk may reach an ordinary file through an in-tree directory alias.
+    # Canonicalize only its parent, then pin every component during the open.
+    try:
+        parent = target.parent.resolve(strict=True)
+    except RuntimeError as exc:
+        raise OSError(errno.ELOOP, "loop in project directory", str(path)) from exc
+    if not resolved_inside(parent, tree):
+        raise OSError(errno.EACCES, "parent outside the scanned folder", str(path))
+    return parent / target.name
 
 
 def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tuple[str, list[str], list[str]]]:

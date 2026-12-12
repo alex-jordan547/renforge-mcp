@@ -106,10 +106,11 @@ versioning.
   and each folder is walked once (under its own path when it is also
   reachable without a link), so links cannot multiply a scan's work. The
   junction check is RenForge's own: `os.walk` and pathlib may enter a
-  junction, depending on the Python version. On Windows, only
-  name-surrogate reparse points (symlinks, junctions and the like) count
-  as links; others, such as OneDrive placeholder folders, are scanned as
-  ordinary folders. The scans also list only names ending in lower-case
+  junction, depending on the Python version. Project readers open files
+  through directory handles so a replacement link cannot redirect a read.
+  Windows scans can list OneDrive placeholders, but reading a script
+  requires a local path free of reparse points after resolving links.
+  The scans also list only names ending in lower-case
   `.rpy`, as Ren'Py loads them (pathlib's glob matched `Other.RPY` on
   Windows).
 - The dashboard story map is rebuilt when `game/`, or a script link in it,
