@@ -364,8 +364,9 @@ The Ren'Py SDK is ~500MB. For efficient cloud environments:
   `scripts/smoke_renpy_launch.py` (demo path is the repo `examples/demo_game`,
   not a `/tmp` copy of the launcher)
 - The SDK installer uses inter-process locks for concurrent safety
-- All live tests use a temporary copy of `examples/demo_game`, or a minimal
-  game written to a temporary folder, to avoid cross-test contamination
+- All live tests use a temporary copy of `examples/demo_game` or of a fixture
+  under `tests/fixtures/`, or a minimal game written to a temporary folder, to
+  avoid cross-test contamination
 
 ## Related Documentation
 
