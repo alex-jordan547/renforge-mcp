@@ -144,8 +144,9 @@ On Ren'Py 8.0-8.2 the character callbacks do not carry the line, so the
 bridge reports it as the say statement wrote it: `[...]` interpolations are
 left unsubstituted (`"Hello, [name]."`), since substituting them again would
 run the game's expressions a second time. For `extend` it reports the
-previous line, the interjection and the extension. 8.3 and later report the
-displayed line.
+previous line, the interjection and the extension. If a Python call to
+`renpy.say` leaves the raw line empty, the bridge omits `dialogue` until it
+knows the current line. 8.3 and later report the displayed line.
 
 ## Save isolation
 

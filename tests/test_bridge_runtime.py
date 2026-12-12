@@ -5268,3 +5268,29 @@ def test_an_older_engine_line_is_reported_as_written_without_running_game_code(r
     on_say("begin", interact=True, type="say")
     assert counter["value"] == 1
     assert bridge.last_say == "Line [next_line_number()].{fast} More [next_line_number()]."
+
+
+def test_inline_quick_load_preserves_completion_and_restart(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    restart = _restart_on_load(renpy)
+    caught = _catch_engine_signal(running_bridge, monkeypatch, restart)
+    emitted = _record_business(running_bridge, monkeypatch)
+    monkeypatch.delattr(renpy, "invoke_in_main_thread", raising=False)
+    monkeypatch.setattr(renpy, "run", lambda action: renpy.load("quick-1"))
+    reply = running_bridge.client.control("quick_load", interaction_id="quick-now")
+    assert caught.wait() and len(caught) == 1
+    assert reply["ok"] and reply["restarting"] and reply["ended_interaction"]
+    assert reply["action"] == "quick_load" and reply["interaction_id"] == "quick-now"
+    assert reply["effect"]["event"] == "quick_load.completed"
+    assert [name for name, _ in emitted] == ["quick_load.completed"]
+
+
+def test_older_engine_unknown_python_say_clears_previous_statement(running_bridge, monkeypatch):
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who=None, raw="Previous", recorded="Previous")
+    on_say("begin")
+    assert running_bridge.client.get_state()["dialogue"] == "Previous"
+    _say_statement(running_bridge, monkeypatch, who=None, raw="", recorded="Previous")
+    on_say("begin")
+    on_say("show")
+    assert running_bridge.client.get_state().get("dialogue") is None

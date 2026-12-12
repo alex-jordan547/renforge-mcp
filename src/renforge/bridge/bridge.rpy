@@ -1145,26 +1145,38 @@ init python:
             def _do_quick_load():
                 _renforge_run_action(load_action)
 
-            _renforge_invoke(_do_quick_load)
-            business = _renforge_emit_business(
-                "quick_load.completed",
-                slot=slot,
-                restored_label=restored_label,
-                restored_dialogue=restored_dialogue,
-            )
-            result = {
-                "ok": True,
-                "action": action,
-                "slot": slot,
-                "restored_label": restored_label,
-            }
-            if business is not None:
-                result["effect"] = {
-                    "event": "quick_load.completed",
+            def _quick_load_result():
+                business = _renforge_emit_business(
+                    "quick_load.completed",
+                    slot=slot,
+                    restored_label=restored_label,
+                    restored_dialogue=restored_dialogue,
+                )
+                result = {
+                    "ok": True,
+                    "action": action,
                     "slot": slot,
                     "restored_label": restored_label,
                 }
-            return result
+                if business is not None:
+                    result["effect"] = {
+                        "event": "quick_load.completed",
+                        "slot": slot,
+                        "restored_label": restored_label,
+                    }
+                return result
+
+            try:
+                _renforge_invoke(_do_quick_load)
+            except BaseException as exc:
+                # On 8.0/8.1 the restart unwinds this request before invoke
+                # returns. Reply and emit the correlated event before re-raising.
+                if _renforge_is_script_control_flow(exc):
+                    restart = _quick_load_result()
+                    restart["restarting"] = True
+                    setattr(exc, "renforge_result", restart)
+                raise
+            return _quick_load_result()
         if action == "reload_script":
             _renforge_invoke(renpy.reload_script)
             return {"ok": True, "action": action}
@@ -4639,12 +4651,14 @@ init python:
         neither is known.
         """
         try:
-            raw = getattr(renpy.store, "_last_raw_what", None)
             recorded = getattr(renpy.store, "_last_say_what", None)
+            raw = getattr(renpy.store, "_last_raw_what", recorded)
         except Exception:
             return None
         if not isinstance(raw, builtins.str) or not raw:
-            return recorded if isinstance(recorded, builtins.str) and recorded else None
+            # A Python-driven say can leave the preceding statement in
+            # _last_say_what. An explicitly empty raw line is unknown.
+            return None
         try:
             node = renpy.game.script.lookup(renpy.game.context().current)
             sayer = getattr(node, "who", None)
@@ -4673,7 +4687,10 @@ init python:
             if what is None and event in ("begin", "show"):
                 # 8.3+ pass ``what``; 8.0-8.2 call the same hook without it.
                 what = _renforge_older_engine_line()
-            if event in ("begin", "show") and what and what != bridge.last_say:
+            if event in ("begin", "show") and not what:
+                bridge.last_say = None
+                return
+            if event in ("begin", "show") and what != bridge.last_say:
                 previous_say = bridge.last_say
                 bridge.last_say = what
                 bridge.push_event("say", {"what": what})
