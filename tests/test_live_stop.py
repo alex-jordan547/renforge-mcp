@@ -221,6 +221,27 @@ def test_stop_game_issues_authenticated_quit_when_bridge_alive(
     assert client.control_calls == ["quit"]
 
 
+def test_stop_game_failure_still_names_the_files_it_deleted(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from renforge.bridge import launcher as launcher_module
+
+    project = _make_project(tmp_path, with_ready_bridge=True)
+    _patch_bridge_client(monkeypatch, _QuitClient())
+
+    def remove_then_fail(_root, *, removed, **_kwargs):
+        removed.append("game/renforge_bridge.rpy")
+        raise OSError("locked")
+
+    monkeypatch.setattr(launcher_module, "remove_bridge_artifacts", remove_then_fail)
+
+    result = live.stop_game(str(project))
+
+    assert result["ok"] is False
+    assert result["files_deleted"] == ["game/renforge_bridge.rpy"]
+
+
 def test_stop_game_ignores_legacy_bridge_metadata_without_live_client(
     tmp_path: Path,
     monkeypatch,
@@ -452,6 +473,34 @@ def test_an_isolated_launch_reuses_an_isolated_external_game(tmp_path: Path, mon
         "save_locations": [str(session / "saves")],
         "exposes_user_saves": False,
     }
+
+
+@pytest.mark.parametrize("relative", ["home", "save_locations"])
+def test_an_isolated_launch_refuses_an_external_game_reporting_a_relative_location(
+    tmp_path: Path, monkeypatch, relative: str
+) -> None:
+    # The game resolves a relative path against its own working directory, so
+    # one that lands in a session root from the server's proves nothing.
+    _host_home(tmp_path, monkeypatch)
+    session = tmp_path / "renforge-session-x"
+    for path in (session / "saves", session / "home"):
+        path.mkdir(parents=True)
+    info = {
+        "savedir": str(session / "saves"),
+        "home": str(session / "home"),
+        "save_locations": [str(session / "saves")],
+    }
+    if relative == "home":
+        info["home"] = "renforge-session-x/home"
+    else:
+        info["save_locations"] = ["renforge-session-x/saves"]
+    monkeypatch.chdir(tmp_path)
+
+    result = _external_reuse(tmp_path, monkeypatch, _InfoClient(info), savedir="temporary")
+
+    assert result["ok"] is False
+    assert result["code"] == "SESSION_ISOLATION_MISMATCH"
+    assert result["existing_exposes_user_saves"] is True
 
 
 def test_an_isolated_launch_refuses_an_external_game_that_also_uses_game_saves(

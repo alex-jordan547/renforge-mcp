@@ -654,3 +654,16 @@ def test_validate_tool_documents_the_clean_shadow_contract() -> None:
     assert "game-relative" in definition.parameters["staged"].lower()
     assert "shadow_path" in definition.parameters["keep_shadow"]
     assert definition.parameter_schemas["timeout"] == {"minimum": 0, "maximum": 600}
+
+
+def test_home_text_names_the_home_an_omitted_home_resolves_to(monkeypatch, tmp_path) -> None:
+    # Beside a savedir path, an omitted home follows RENFORGE_ISOLATION, so
+    # it is not always the host HOME.
+    from renforge import tool_definitions
+    from renforge.save_isolation import apply_launch_isolation_defaults
+
+    monkeypatch.setenv("RENFORGE_ISOLATION", "temporary")
+    assert apply_launch_isolation_defaults(savedir=str(tmp_path / "saves"), home=None)["home"] == "temporary"
+    home_text = tool_definitions._ISOLATION_PARAMETERS["home"]
+    assert "otherwise the host HOME" not in home_text
+    assert "`RENFORGE_ISOLATION`" in home_text

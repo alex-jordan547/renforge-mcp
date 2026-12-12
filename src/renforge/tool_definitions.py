@@ -74,7 +74,9 @@ _ISOLATION_PARAMETERS = {
     "home": (
         "Process HOME for the launched game. Omitted, empty, or `auto` follows "
         "`savedir`: a private directory for `savedir=temporary`, so preferences "
-        "and `~/.renpy` writes miss the user's files, otherwise the host HOME. "
+        "and `~/.renpy` writes miss the user's files; the host HOME for "
+        "`savedir=existing`; and for a `savedir` path what `RENFORGE_ISOLATION` "
+        "selects (the host HOME unless it is `temporary`). "
         "Pass `temporary` or `existing` to choose explicitly. Any other non-empty "
         "value is an explicit HOME path."
     ),
