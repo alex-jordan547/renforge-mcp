@@ -119,6 +119,7 @@
     "story_map_root_missing": "故事节点图根目录缺失",
     "timeline_limit_invalid": "时间线限制无效",
     "translation_language_missing": "翻译语言缺失",
+    "translation_language_invalid": "翻译语言名称无效",
     "ui_assets_missing": "控制台资源缺失，请重新构建 UI",
     "warp_target_invalid": "跳转目标无效",
     "warp_target_missing": "跳转目标缺失",

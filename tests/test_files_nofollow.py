@@ -752,3 +752,31 @@ def test_posix_chain_falls_back_when_the_kernel_rejects_the_search_flag(
     assert os.open is real_open  # other threads keep the real one
 
     assert scan_directory_nofollow(tmp_path / "saves") == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_a_file_swapped_for_a_fifo_before_the_open_is_refused_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Opening a FIFO read-only blocks until a writer appears, so a swap
+    # between the lstat and the open would stall the caller.
+    target = tmp_path / "script.rpy"
+    target.write_text("label start:\n", encoding="utf-8")
+    real_open = os.open
+    swapped = False
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        if str(path) == str(target):
+            target.unlink()
+            os.mkfifo(target)
+            swapped = True
+            # Fail here rather than hang in a blocking open of the FIFO.
+            assert flags & os.O_NONBLOCK, "the open would block on a FIFO"
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(files_module.os, "open", swap_then_open)
+
+    with pytest.raises(OSError):
+        files_module._open_regular_nofollow(target)
+    assert swapped
