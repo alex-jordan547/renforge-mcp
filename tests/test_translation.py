@@ -42,7 +42,7 @@ def test_generate_translations_reports_the_tl_directory_on_success(
     monkeypatch.setattr(
         translation,
         "run_command",
-        lambda command, timeout: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        lambda command, timeout, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
 
     result = translation.generate_translations(_FakeSdk(), _project(tmp_path), "french")
@@ -55,7 +55,7 @@ def test_generate_translations_failure_omits_the_receipt(tmp_path: Path, monkeyp
     monkeypatch.setattr(
         translation,
         "run_command",
-        lambda command, timeout: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
+        lambda command, timeout, **_kwargs: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
     )
 
     result = translation.generate_translations(_FakeSdk(), _project(tmp_path), "french")
@@ -68,7 +68,7 @@ def test_export_dialogue_failure_omits_the_receipt(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(
         translation,
         "run_command",
-        lambda command, timeout: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
+        lambda command, timeout, **_kwargs: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
     )
 
     result = translation.export_dialogue(_FakeSdk(), _project(tmp_path))
@@ -83,7 +83,7 @@ def test_export_dialogue_reports_the_project_root_output(
     monkeypatch.setattr(
         translation,
         "run_command",
-        lambda command, timeout: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        lambda command, timeout, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
 
     result = translation.export_dialogue(_FakeSdk(), _project(tmp_path))
@@ -157,3 +157,24 @@ translate french strings:
         ("string_1", "Start", "Démarrer"),
         ("string_2", "Quit", "Quitter"),
     ]
+
+
+def test_translation_commands_run_with_a_disposable_home_and_save_location(tmp_path: Path, monkeypatch) -> None:
+    """Ren'Py writes persistent data whenever it starts; translate and dialogue must not reach the player's."""
+    envs: list[dict[str, str]] = []
+
+    def fake_run(command, *, timeout, env=None):
+        envs.append(dict(env or {}))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(translation, "run_command", fake_run)
+    project = _project(tmp_path)
+    translation.generate_translations(_FakeSdk(), project, "french")
+    translation.translation_stats(_FakeSdk(), project, "french")
+    translation.export_dialogue(_FakeSdk(), project)
+
+    assert len(envs) == 3
+    for env in envs:
+        assert Path(env["HOME"]) != Path.home()
+        assert env["RENFORGE_SAVEDIR"] and "RENPY_SEARCHPATH" in env
+

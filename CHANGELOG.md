@@ -37,6 +37,11 @@ versioning.
   traversed but not listed (Linux).
 - The activity journal keeps its entries and sidecar in two edge cases, and
   `renforge_launch_status` drops a language-mismatch message once it is fixed.
+- Dashboard lint, shadow lint, graph dumps, and the translation and dialogue
+  tools no longer rewrite the player's persistent data: each run gets a
+  disposable HOME, save location, and `RENPY_MULTIPERSISTENT`.
+- Graph inspection loads its dump adapter before Ren'Py 8.3 too: the adapters
+  now ship as `.rpe` zips, which every Ren'Py 8 loads.
 
 ## [0.7.6] - 2026-11-18
 
