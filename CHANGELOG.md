@@ -36,7 +36,7 @@ versioning.
 - Stop and Live Editor receipts name exactly the files deleted or written,
   including after a failed cleanup and for files under `game/game/`.
 - No-follow file operations work under an ancestor folder that can be
-  traversed but not listed (Linux).
+  traversed but not listed on systems with `O_PATH` or `O_SEARCH`.
 - The activity journal keeps its entries and sidecar in two edge cases, and
   `renforge_launch_status` drops a language-mismatch message once it is fixed.
 - Dashboard lint, shadow lint, graph dumps, and the translation and dialogue

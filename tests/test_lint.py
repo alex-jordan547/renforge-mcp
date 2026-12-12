@@ -135,4 +135,3 @@ def test_run_lint_runs_with_a_disposable_home_and_save_location(tmp_path, monkey
     assert Path(seen["env"]["HOME"]) != Path.home()
     assert seen["env"]["RENFORGE_SAVEDIR"]
     assert seen["adapter"] is True
-
