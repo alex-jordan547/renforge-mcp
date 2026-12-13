@@ -1,9 +1,11 @@
 import errno
 import hashlib
 import json
+import multiprocessing
 import os
 import signal
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1118,6 +1120,66 @@ def test_launch_with_override_refuses_while_a_project_local_session_runs(
     # artifact cleanup, so an override switch cannot eat a running session.
     assert owned_source.exists()
     assert legacy_manifest.exists()
+
+
+def _assert_project_locked(project_root: Path) -> None:
+    with pytest.raises(LaunchError) as excinfo:
+        ProjectBridgeLock(project_root).acquire()
+    assert excinfo.value.code == "BRIDGE_PROJECT_LOCKED"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime directories")
+def test_coordination_lock_excludes_process_without_xdg_runtime_dir(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("RENFORGE_COORDINATION_DIR")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "xdg"))
+    project = tmp_path / "project"
+    project.mkdir()
+    lock = ProjectBridgeLock(project)
+    lock.acquire()
+    try:
+        # Use different mode locks so only the coordination lock can block the child.
+        monkeypatch.delenv("XDG_RUNTIME_DIR")
+        monkeypatch.delenv("RENFORGE_RUNTIME_DIR")
+        child = multiprocessing.get_context("spawn").Process(
+            target=_assert_project_locked, args=(project,)
+        )
+        child.start()
+        child.join(timeout=15)
+        assert child.exitcode == 0
+    finally:
+        lock.release()
+
+
+@pytest.mark.parametrize("failure", ["unlock", "close"])
+def test_mode_cleanup_failure_still_releases_coordination_lock(
+    monkeypatch, tmp_path: Path, failure: str
+) -> None:
+    lock = ProjectBridgeLock(tmp_path)
+    lock.acquire()
+    mode = lock._file
+    close = mode.close
+
+    def fail_unlock(handle):
+        raise OSError("mode unlock" if handle is mode else "coordination unlock")
+
+    def fail_close():
+        close()
+        raise OSError("mode close")
+
+    if failure == "unlock":
+        monkeypatch.setattr(lock, "_unlock_file", fail_unlock)
+    else:
+        monkeypatch.setattr(mode, "close", fail_close)
+
+    with pytest.raises(OSError, match=f"mode {failure}"):
+        lock.release()
+
+    retry = ProjectBridgeLock(tmp_path)
+    retry.acquire()
+    retry.release()
 
 
 def test_coordination_lock_excludes_sessions_across_runtime_modes(

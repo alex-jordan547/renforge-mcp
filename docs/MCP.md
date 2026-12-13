@@ -774,14 +774,13 @@ injected bridge through `RENFORGE_BRIDGE_CONTROL_DIR`, so the in-game side reads
 exactly what the launcher reserved; when the override is unset it stays at
 `<project>/.renforge/control`.
 
-One lock is deliberately independent of the override: a per-project
-coordination lock under the platform-default runtime root
-(`coordination/<project-hash>.lock`). When two launches of one project disagree
-about `RENFORGE_RUNTIME_DIR`, their control directories differ, so without a
-shared lock both would believe they own the project and could corrupt the one
-transaction tree they do share. `RENFORGE_COORDINATION_DIR` moves that lock for
-tests and sandboxes; every session that must exclude the others has to share
-its value.
+A shared coordination lock prevents two sessions with different control
+directories from writing to the same project's transaction tree. On Linux the
+lock lives at `~/.cache/renforge/coordination/<project-hash>.lock`. Other platforms
+use `coordination/<project-hash>.lock` under the default runtime root. Neither
+`RENFORGE_RUNTIME_DIR` nor `XDG_RUNTIME_DIR` changes the lock path. Tests and
+sandboxes can set `RENFORGE_COORDINATION_DIR` to move the lock. All sessions
+that share a project must use the same coordination directory.
 
 On Linux the platform default root is `$XDG_RUNTIME_DIR/renforge`, or a
 per-user temp directory when that variable is unset. `XDG_RUNTIME_DIR` is

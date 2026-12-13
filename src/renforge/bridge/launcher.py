@@ -149,13 +149,18 @@ class ProjectBridgeLock:
         self._file = lock_file
 
     def release(self) -> None:
+        try:
+            self._release_mode_lock()
+        finally:
+            self._release_coordination_lock()
+
+    def _release_mode_lock(self) -> None:
         if self._file is not None:
             lock_file, self._file = self._file, None
             try:
                 self._unlock_file(lock_file)
             finally:
                 lock_file.close()
-        self._release_coordination_lock()
 
     def _acquire_coordination_lock(self) -> None:
         try:

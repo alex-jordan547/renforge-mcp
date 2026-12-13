@@ -95,6 +95,9 @@ def coordination_root() -> Path:
         override = override.strip()
         if override:
             return Path(override).expanduser().resolve()
+    # Linux sessions can have different XDG_RUNTIME_DIR and temporary directories.
+    if sys.platform == "linux":
+        return Path.home() / ".cache" / "renforge" / COORDINATION_DIRNAME
     return _default_runtime_root() / COORDINATION_DIRNAME
 
 
