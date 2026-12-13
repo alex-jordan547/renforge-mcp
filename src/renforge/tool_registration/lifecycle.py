@@ -119,11 +119,12 @@ def build_wrappers(context):
         if cancel_event is not None and cancel_event.is_set():
             return live.cancelled_launch_result(phase="detecting_environment")
 
-        # The dashboard is another process with its own environment: send this
-        # server's deadline (RENFORGE_STARTUP_TIMEOUT) when the caller gave none.
-        from ..bridge.launcher import default_startup_timeout
+        # The dashboard is another process with its own environment: send a
+        # deadline only when this server has one to impose (the call's, or a
+        # valid RENFORGE_STARTUP_TIMEOUT here); otherwise it uses its own default.
+        from ..bridge.launcher import configured_startup_timeout
 
-        startup_timeout = timeout if timeout is not None else default_startup_timeout()
+        startup_timeout = timeout if timeout is not None else configured_startup_timeout()
         # None = no matching dashboard. Any dict (including failure) is final:
         # never fall back to a local launch after a contacted dashboard errors.
         delegated = launch_via_dashboard(
