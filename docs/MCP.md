@@ -153,7 +153,7 @@ knows the current line. 8.3 and later report the displayed line.
 A launch waits for the game's bridge until its startup deadline: the call's
 `timeout`, else the server's `RENFORGE_STARTUP_TIMEOUT` in seconds (180 by
 default; only a finite positive number written in ASCII digits counts, any
-other value is ignored with a logged warning, and a small value is used as
+other value is ignored, and a small value is used as
 given). It applies to every launch path: MCP tools, autopilot, the Python
 launcher and the dashboard. The dashboard reads its own environment, except
 that a launch an MCP server hands to it carries that server's deadline when it
@@ -163,8 +163,7 @@ first run of a large game can spend over a minute building caches.
 A game that crashes during startup (a script or parse error before the bridge
 is up) stays on Ren'Py's error screen and does not exit, so such a launch
 waits out the whole deadline and returns `BRIDGE_CONNECTION_TIMEOUT`. The
-game's own report is `traceback.txt` / `errors.txt` in the project folder
-(and the tail of the launch log, where the result carries one).
+game's own report is `traceback.txt` / `errors.txt` in the project folder.
 
 Launched games get an editor (`RENPY_EDIT_PY`) that opens nothing, so a crash
 does not open `traceback.txt` in a window on the user's desktop. That silences

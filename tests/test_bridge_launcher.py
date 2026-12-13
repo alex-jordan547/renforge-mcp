@@ -2469,32 +2469,14 @@ def test_startup_timeout_defaults_and_reads_the_environment(monkeypatch):
 
 @pytest.mark.parametrize(
     "bad",
-    ["soon", "0", "-5", "inf", "nan", "+inf", "1e400", "1_000", "\u0661\u0662\u0660", "5m", "0x10", "x" * 100],
+    ["soon", "0", "-5", "inf", "nan", "+inf", "1e400", "1_000", "\u0661\u0662\u0660", "5m", "0x10", "", "  "],
 )
-def test_an_invalid_startup_timeout_falls_back_and_is_logged_once(monkeypatch, caplog, bad: str) -> None:
-    import logging
-
+def test_an_invalid_startup_timeout_is_ignored(monkeypatch, bad: str) -> None:
     from renforge.bridge import launcher
 
-    launcher._WARNED_STARTUP_TIMEOUTS.clear()
     monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, bad)
-    with caplog.at_level(logging.WARNING, logger="renforge.bridge.launcher"):
-        assert launcher.default_startup_timeout() == 180.0
-        assert launcher.default_startup_timeout() == 180.0
-    records = [r for r in caplog.records if launcher.STARTUP_TIMEOUT_ENV in r.getMessage()]
-    assert len(records) == 1
-    assert records[0].levelno == logging.WARNING
-    assert ascii(bad[:40]) in records[0].getMessage()
-    assert len(bad) <= 40 or bad[:41] not in records[0].getMessage()
-
-
-def test_an_empty_startup_timeout_is_unset_and_not_logged(monkeypatch, caplog) -> None:
-    from renforge.bridge import launcher
-
-    launcher._WARNED_STARTUP_TIMEOUTS.clear()
-    monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, "  ")
     assert launcher.configured_startup_timeout() is None
-    assert not caplog.records
+    assert launcher.default_startup_timeout() == 180.0
 
 
 @pytest.mark.parametrize("user_editor", [None, "/my/editor.edit.py"])
