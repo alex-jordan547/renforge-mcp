@@ -1129,8 +1129,9 @@ def _assert_project_locked(project_root: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime directories")
-def test_coordination_lock_excludes_process_without_xdg_runtime_dir(
-    monkeypatch, tmp_path: Path
+@pytest.mark.parametrize("keep_xdg", [True, False], ids=["same-xdg", "unset-xdg"])
+def test_coordination_lock_across_runtime_roots(
+    monkeypatch, tmp_path: Path, keep_xdg: bool
 ) -> None:
     monkeypatch.delenv("RENFORGE_COORDINATION_DIR")
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1141,8 +1142,9 @@ def test_coordination_lock_excludes_process_without_xdg_runtime_dir(
     lock.acquire()
     try:
         # Use different mode locks so only the coordination lock can block the child.
-        monkeypatch.delenv("XDG_RUNTIME_DIR")
-        monkeypatch.delenv("RENFORGE_RUNTIME_DIR")
+        monkeypatch.setenv("RENFORGE_RUNTIME_DIR", str(tmp_path / "runtime-b"))
+        if not keep_xdg:
+            monkeypatch.delenv("XDG_RUNTIME_DIR")
         child = multiprocessing.get_context("spawn").Process(
             target=_assert_project_locked, args=(project,)
         )
@@ -1151,6 +1153,10 @@ def test_coordination_lock_excludes_process_without_xdg_runtime_dir(
         assert child.exitcode == 0
     finally:
         lock.release()
+
+    retry = ProjectBridgeLock(project)
+    retry.acquire()
+    retry.release()
 
 
 @pytest.mark.parametrize("failure", ["unlock", "close"])
