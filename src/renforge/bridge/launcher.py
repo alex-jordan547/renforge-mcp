@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import math
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -59,6 +61,9 @@ STARTUP_TIMEOUT_ENV: str = "RENFORGE_STARTUP_TIMEOUT"
 # this only bounds a game that hangs. The first run of a large game can spend
 # well over a minute building caches.
 DEFAULT_STARTUP_TIMEOUT: float = 180.0
+_STARTUP_TIMEOUT_RE: re.Pattern[str] = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_WARNED_STARTUP_TIMEOUTS: set[str] = set()
+_LOG = logging.getLogger(__name__)
 _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
     {
         "BRIDGE_MANIFEST_PUBLICATION_FAILED",
@@ -68,17 +73,34 @@ _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
 )
 
 
-def default_startup_timeout() -> float:
-    """Server-wide startup deadline: ``RENFORGE_STARTUP_TIMEOUT`` seconds, or 180.
+def configured_startup_timeout() -> float | None:
+    """``RENFORGE_STARTUP_TIMEOUT`` in seconds, or ``None`` when unset or invalid.
 
-    A value that is not a finite positive number falls back to the default.
+    Only a finite positive number written in ASCII counts. Each distinct
+    invalid value is logged once.
     """
     raw = os.environ.get(STARTUP_TIMEOUT_ENV, "").strip()
-    try:
-        value = float(raw)
-    except ValueError:
-        return DEFAULT_STARTUP_TIMEOUT
-    return value if math.isfinite(value) and value > 0 else DEFAULT_STARTUP_TIMEOUT
+    if not raw:
+        return None
+    value = float(raw) if _STARTUP_TIMEOUT_RE.fullmatch(raw) else math.nan
+    if math.isfinite(value) and value > 0:
+        return value
+    shown = ascii(raw[:40])
+    if shown not in _WARNED_STARTUP_TIMEOUTS:
+        _WARNED_STARTUP_TIMEOUTS.add(shown)
+        _LOG.warning(
+            "Ignoring %s=%s: not a finite positive number of seconds; using %s.",
+            STARTUP_TIMEOUT_ENV,
+            shown,
+            DEFAULT_STARTUP_TIMEOUT,
+        )
+    return None
+
+
+def default_startup_timeout() -> float:
+    """Server-wide startup deadline: ``RENFORGE_STARTUP_TIMEOUT`` seconds, or 180."""
+    configured = configured_startup_timeout()
+    return DEFAULT_STARTUP_TIMEOUT if configured is None else configured
 
 
 class _LockPathUnsafe(Exception):

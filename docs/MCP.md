@@ -152,7 +152,9 @@ knows the current line. 8.3 and later report the displayed line.
 
 A launch waits for the game's bridge until its startup deadline: the call's
 `timeout`, else the server's `RENFORGE_STARTUP_TIMEOUT` in seconds (180 by
-default; a value that is not a positive number is ignored). It applies to
+default; only a finite positive number written in ASCII digits counts, any
+other value is ignored with a logged warning, and a small value is used as
+given). It applies to
 every launch path: MCP tools, autopilot and the Python launcher. Because a
 launch runs in the background and an exiting game fails at once, the deadline
 only bounds a game that hangs; the first run of a large game can spend over a
