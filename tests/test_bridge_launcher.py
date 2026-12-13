@@ -2456,19 +2456,6 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
 
 
-def _patch_launcher_popen(monkeypatch, popen) -> None:
-    """Replace Popen for the launcher module only; the shared subprocess module stays real."""
-    import subprocess as subprocess_module
-    import types
-
-    from renforge.bridge import launcher as launcher_module
-
-    fake = {name: getattr(subprocess_module, name) for name in dir(subprocess_module) if not name.startswith("__")}
-    fake["Popen"] = popen
-    monkeypatch.setattr(launcher_module, "subprocess", types.SimpleNamespace(**fake))
-    assert subprocess_module.Popen is not popen
-
-
 def test_startup_timeout_defaults_and_reads_the_environment(monkeypatch):
     from renforge.bridge import launcher
 
@@ -2510,8 +2497,15 @@ def test_an_empty_startup_timeout_is_unset_and_not_logged(monkeypatch, caplog) -
     assert not caplog.records
 
 
-def test_a_renpy_edit_py_the_user_set_is_kept(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("user_editor", [None, "/my/editor.edit.py"])
+def test_a_renpy_edit_py_the_user_set_is_kept(monkeypatch, tmp_path: Path, user_editor: str | None) -> None:
+    from renforge.bridge import launcher as launcher_module
+
     monkeypatch.setenv("DISPLAY", ":0")
+    if user_editor is None:
+        monkeypatch.delenv("RENPY_EDIT_PY", raising=False)
+    else:
+        monkeypatch.setenv("RENPY_EDIT_PY", user_editor)
     project, sdk, project_root = _make_project(tmp_path)
     captured: dict[str, dict] = {}
 
@@ -2520,10 +2514,12 @@ def test_a_renpy_edit_py_the_user_set_is_kept(monkeypatch, tmp_path: Path) -> No
         _write_bridge_info(project_root, kwargs["env"])
         return _FakeProcess()
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
     monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
-    session = launch_with_bridge(sdk, project, extra_env={"RENPY_EDIT_PY": "/my/editor.edit.py"})
-    assert captured["env"]["RENPY_EDIT_PY"] == "/my/editor.edit.py"
+    session = launch_with_bridge(sdk, project)
+    # Unset: the no-op editor is supplied; set: the user's own is untouched.
+    expected = user_editor or str(Path(launcher_module.__file__).with_name("no_editor.py"))
+    assert captured["env"]["RENPY_EDIT_PY"] == expected
     session.close(timeout=0.1)
 
 
