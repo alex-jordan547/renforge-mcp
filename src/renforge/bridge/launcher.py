@@ -57,9 +57,9 @@ _EDITOR_CJK_LANGUAGES: frozenset[str] = frozenset({"zh-CN"})
 
 _BRIDGE_STARTUP_ERROR_PREFIX: str = "RENFORGE_BRIDGE_STARTUP_ERROR="
 STARTUP_TIMEOUT_ENV: str = "RENFORGE_STARTUP_TIMEOUT"
-# Launch runs in the background and a process that exits fails at once, so
-# this only bounds a game that hangs. The first run of a large game can spend
-# well over a minute building caches.
+# The first run of a large game can spend well over a minute building caches.
+# A game that crashes during startup stays on Ren'Py's error screen and does
+# not exit, so it also waits out this deadline.
 DEFAULT_STARTUP_TIMEOUT: float = 180.0
 _STARTUP_TIMEOUT_RE: re.Pattern[str] = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _WARNED_STARTUP_TIMEOUTS: set[str] = set()
@@ -1106,8 +1106,8 @@ def _launch_after_project_lock(
         env["RENFORGE_BRIDGE_SESSION_ID"] = session_id
         env["RENFORGE_BRIDGE_PROJECT_ROOT"] = str(project.root)
         env["RENFORGE_BRIDGE_PORT"] = str(port)
-        # A crash would open traceback.txt in the user's editor; RenForge
-        # reports it instead. A RENPY_EDIT_PY already set is kept.
+        # A crash would open traceback.txt in the user's editor; the report
+        # stays in traceback.txt / errors.txt. A RENPY_EDIT_PY already set is kept.
         env.setdefault("RENPY_EDIT_PY", str(Path(__file__).with_name("no_editor.py")))
         if editor_endpoint is not None:
             env.update(

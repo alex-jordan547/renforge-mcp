@@ -154,16 +154,24 @@ A launch waits for the game's bridge until its startup deadline: the call's
 `timeout`, else the server's `RENFORGE_STARTUP_TIMEOUT` in seconds (180 by
 default; only a finite positive number written in ASCII digits counts, any
 other value is ignored with a logged warning, and a small value is used as
-given). It applies to
-every launch path: MCP tools, autopilot and the Python launcher. Because a
-launch runs in the background and an exiting game fails at once, the deadline
-only bounds a game that hangs; the first run of a large game can spend over a
-minute building caches.
+given). It applies to every launch path: MCP tools, autopilot, the Python
+launcher and the dashboard. The dashboard reads its own environment, except
+that a launch an MCP server hands to it carries that server's deadline when it
+has one (the call's `timeout`, or `RENFORGE_STARTUP_TIMEOUT` set there). The
+first run of a large game can spend over a minute building caches.
+
+A game that crashes during startup (a script or parse error before the bridge
+is up) stays on Ren'Py's error screen and does not exit, so such a launch
+waits out the whole deadline and returns `BRIDGE_CONNECTION_TIMEOUT`. The
+game's own report is `traceback.txt` / `errors.txt` in the project folder
+(and the tail of the launch log, where the result carries one).
 
 Launched games get an editor (`RENPY_EDIT_PY`) that opens nothing, so a crash
-does not open `traceback.txt` in a window on the user's desktop; the error
-screen's "Open" action then does nothing. Set `RENPY_EDIT_PY` in the server
-environment to keep an editor; a value already set is kept.
+does not open `traceback.txt` in a window on the user's desktop. That silences
+every Ren'Py editor entry point in the game: the error screen's "Open", Shift+E
+(on the error screen and in developer mode), the developer file list and the
+`EditFile` action. Set `RENPY_EDIT_PY` in the server's environment to get them
+back; a value already set is kept.
 
 ## Save isolation
 

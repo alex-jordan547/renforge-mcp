@@ -1,8 +1,10 @@
 """A Ren'Py editor (``RENPY_EDIT_PY``) that opens nothing.
 
 When a game launched for an agent crashes, Ren'Py opens ``traceback.txt`` in
-the system editor, which puts a window on the user's desktop. RenForge reports
-the traceback itself, so launched games get this editor instead.
+the system editor, which puts a window on the user's desktop. Launched games
+get this editor instead; the report stays in ``traceback.txt`` / ``errors.txt``
+in the project folder. It silences every editor entry point (the error
+screen's Open, Shift+E, the developer file list, ``EditFile``).
 """
 
 
