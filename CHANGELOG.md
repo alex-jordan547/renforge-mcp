@@ -132,6 +132,9 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- `renforge_validate`'s schema refuses an empty `checks` list, which the
+  runtime already refused, and its `timeout` text states the accepted 0-600
+  range instead of promising to clamp values the schema refuses.
 
 ## [0.7.6] - 2026-11-18
 
