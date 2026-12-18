@@ -55,12 +55,6 @@ _EDITOR_SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh-CN")
 _EDITOR_CJK_LANGUAGES: frozenset[str] = frozenset({"zh-CN"})
 
 _BRIDGE_STARTUP_ERROR_PREFIX: str = "RENFORGE_BRIDGE_STARTUP_ERROR="
-STARTUP_TIMEOUT_ENV: str = "RENFORGE_STARTUP_TIMEOUT"
-# The first run of a large game can spend well over a minute building caches.
-# A game that crashes during startup stays on Ren'Py's error screen and does
-# not exit, so it also waits out this deadline.
-DEFAULT_STARTUP_TIMEOUT: float = 180.0
-_STARTUP_TIMEOUT_RE: re.Pattern[str] = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
     {
         "BRIDGE_MANIFEST_PUBLICATION_FAILED",
@@ -68,6 +62,13 @@ _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
         "BRIDGE_MANIFEST_IDENTITY_MISMATCH",
     }
 )
+
+STARTUP_TIMEOUT_ENV: str = "RENFORGE_STARTUP_TIMEOUT"
+# The first run of a large game can spend well over a minute building caches.
+# A game that crashes during startup stays on Ren'Py's error screen and does
+# not exit, so it also waits out this deadline.
+DEFAULT_STARTUP_TIMEOUT: float = 180.0
+_STARTUP_TIMEOUT_RE: re.Pattern[str] = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 
 
 def configured_startup_timeout() -> float | None:
