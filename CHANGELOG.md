@@ -12,9 +12,11 @@ versioning.
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 - Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` text needs
-  the new `authorize=true`, because lint runs that text's init code.
+  the new `authorize=true` or a matching `RENFORGE_POLICY_ALLOW` entry, because
+  lint runs that text's init code.
 - Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
-  the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
+  the new `authorize=true` or a matching `RENFORGE_POLICY_ALLOW` entry, like a
+  scenario `wait` step; it was unmanaged.
 
 ### Fixed
 

@@ -29,7 +29,7 @@ Covered tools:
 - `renforge_saves` — classified by `action` (`list`/`list_user` observational, `save`/`import` mutating, `load` destructive)
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
-- `renforge_validate` — `open_world` as `renforge_validate.staged` with non-empty `staged` bytes (lint runs their `init` code with the server's privileges, like `renforge_eval`); without `staged` it is `observational`: it lints only the project's own code, as a launch runs it
+- `renforge_validate` — `open_world` as `renforge_validate.staged` whenever `staged` names at least one file, even one with empty text (lint runs their `init` code with the server's privileges, like `renforge_eval`); without `staged` it is `observational`: it lints only the project's own code, as a launch runs it
 - `renforge_wait_until` — `open_world` as `renforge_wait_until.expr` with an `expr` condition (it runs in the game, like a scenario `wait` step); `observational` for a label or screen
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
 
