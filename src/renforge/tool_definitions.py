@@ -255,7 +255,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "the Ren'Py SDK; it uses the requested `version` (or `stable`), and never a launcher found inside the "
             "project being validated. The result reports `sdk_version` and `placeholders` (files materialized by name "
             "only). A timeout or truncated transcript is never "
-            "reported as success."
+            "reported as success. Non-empty `staged` requires `authorize=true` when `RENFORGE_POLICY=enforce`."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -278,6 +278,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "timeout": (
                 "Lint timeout in seconds. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by "
                 "default); explicit values are clamped to 1-600."
+            ),
+            "authorize": (
+                "Explicitly authorize `staged` bytes when `RENFORGE_POLICY=enforce`; ignored without `staged`. "
+                "Lint runs their init code with your privileges, like `renforge_eval`."
             ),
         },
         parameter_schemas={

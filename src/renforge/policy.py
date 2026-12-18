@@ -217,6 +217,12 @@ def classify(name: str, params: Mapping[str, Any] | None = None) -> tuple[str, s
         if not isinstance(expr, str) or not expr.strip():
             return "renforge_eval", RISK_MALFORMED
         return "renforge_eval", RISK_OPEN_WORLD
+    if name == "renforge_validate":
+        # Lint runs staged init code with the server's privileges, like eval;
+        # without it, it lints only the project's own code, as a launch runs it.
+        if payload.get("staged"):
+            return "renforge_validate.staged", RISK_OPEN_WORLD
+        return name, RISK_OBSERVATIONAL
     if name == "renforge_run_scenario":
         return _classify_scenario(payload.get("steps"))
     return name, RISK_UNMANAGED
