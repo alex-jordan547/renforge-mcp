@@ -1477,7 +1477,12 @@ def _save_slot_with_receipt(
         savedir = reply.get("savedir")
         if not isinstance(savedir, str) or not savedir:
             savedir = _known_savedir(project_path)
-        if savedir:
+        if savedir and not Path(savedir).expanduser().is_absolute():
+            # Ren'Py documents ``config.savedir`` as a full path. A relative
+            # one is relative to the game's working directory, which the
+            # server does not know, so no receipt names a folder for it.
+            reply["savedir"] = savedir
+        elif savedir:
             # The savedir is normally outside the project, so the receipt is
             # its absolute POSIX path; ``savedir`` names the same directory in
             # native form. Both come from one resolution of its links.

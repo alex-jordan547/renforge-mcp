@@ -1675,6 +1675,7 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_import_receipt_names_the_published_file_not_a_link_put_in_its_place(
     tmp_path: Path, host_save_root: Path, monkeypatch
 ) -> None:

@@ -32,6 +32,22 @@ def test_save_slot_receipt_uses_the_bridge_savedir(tmp_path):
     assert reply["savedir"] == str(savedir.resolve())
 
 
+def test_save_slot_relative_savedir_is_reported_without_a_receipt(tmp_path):
+    # A relative savedir is relative to the game's working directory, not the
+    # project, so the reply keeps it as reported and names no folder.
+    project = tmp_path / "project"
+    project.mkdir()
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": "saves"}
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    assert reply["savedir"] == "saves"
+    assert reply["files_touched"] == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_save_slot_savedir_and_receipt_name_where_a_link_leads(tmp_path):
     # Every receipt names where links lead; ``savedir`` in the same reply must

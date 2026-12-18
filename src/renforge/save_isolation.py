@@ -919,15 +919,15 @@ def import_selected_slots(
     # receipt rule: absolute POSIX paths, since the savedir is outside the project.
     touched: list[str] = []
 
-    def _receipts(names: Iterable[str]) -> list[str]:
-        """Name the files ``names`` published in ``dest`` for the receipt.
+    # ``dest`` is resolved once, before anything is published: a published
+    # file, ``dest`` or a parent replaced by a link later still has its
+    # receipt name the folder the import wrote to, never the link's target.
+    receipt_base = receipt_root(project_root)
+    receipt_folder = receipt_target(receipt_base, dest)
 
-        Only ``dest`` is resolved: a published file replaced by a link is
-        still named as published, never by the link's target.
-        """
-        root = receipt_root(project_root)
-        folder = receipt_target(root, dest)
-        return receipt_names(root, [folder / name for name in names])
+    def _receipts(names: Iterable[str]) -> list[str]:
+        """Name the files ``names`` published in ``dest`` for the receipt."""
+        return receipt_names(receipt_base, [receipt_folder / name for name in names])
 
     def _failed(code: str, error: str) -> dict[str, Any]:
         result: dict[str, Any] = {
