@@ -132,6 +132,8 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- `renforge_run_scenario`'s `files_touched` keeps the save folder a `save` step
+  wrote, in step order, so a report that fails after a save still names it.
 
 ## [0.7.6] - 2026-11-18
 

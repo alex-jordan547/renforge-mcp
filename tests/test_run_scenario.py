@@ -75,6 +75,37 @@ def test_run_scenario_failure_collects_diagnostics(monkeypatch, tmp_path):
     assert result["files_touched"] == [".renforge/captures/scenario-failure-step-0.png"]
 
 
+def test_run_scenario_lists_receipts_in_step_order(monkeypatch, tmp_path):
+    """A save's receipt is kept when a later step fails, between the captures in step order."""
+    monkeypatch.setattr(live, "saves", lambda path, action, **kwargs: {
+        "ok": True, "slot": kwargs.get("slot"), "files_touched": ["saves/slot-folder"]})
+    monkeypatch.setattr(live, "eval_expr", lambda path, expr: {"ok": True, "value": "slow"})
+    monkeypatch.setattr(live, "game_state", lambda path, **kwargs: {"ok": True, "current_label": "x"})
+    monkeypatch.setattr(live, "list_choices", lambda path: {"ok": True, "choices": []})
+    monkeypatch.setattr(live, "get_errors", lambda path: {"ok": True, "events": []})
+    monkeypatch.setattr(live, "poll_events", lambda path: {"ok": True, "events": []})
+    monkeypatch.setattr(live, "screenshot_png", lambda path: b"\x89PNG\r\n")
+
+    result = live.run_scenario(
+        str(tmp_path),
+        steps=[
+            {"capture": "before"},
+            {"save": "1-1"},
+            {"save": "1-2"},
+            {"assert": {"expr": "config.skipping is None", "equals": None}},
+        ],
+        capture_on_failure=True,
+    )
+
+    assert result["ok"] is False and result["failed_step"] == 3
+    # Two saves into one savedir are named once.
+    assert result["files_touched"] == [
+        ".renforge/captures/before.png",
+        "saves/slot-folder",
+        ".renforge/captures/scenario-failure-step-3.png",
+    ]
+
+
 def test_run_scenario_capture_rejects_parent_traversal(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "screenshot_png", lambda path: b"png")
 
