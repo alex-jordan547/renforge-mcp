@@ -11,6 +11,12 @@ versioning.
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- Write receipts always use `/`, and a savedir receipt inside the project is
+  project-relative, like every other receipt. A save's savedir receipt and
+  its `savedir` label now name where links lead (resolved), as other receipts
+  already did, so both name the same directory. Launch and status replies
+  still report the savedir as given, so on macOS they say `/var/...` where a
+  save reply says `/private/var/...`.
 
 ### Fixed
 
