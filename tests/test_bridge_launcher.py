@@ -197,7 +197,9 @@ def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp
     editor_scope: dict = {}
     exec(Path(env["RENPY_EDIT_PY"]).read_text(encoding="utf-8"), editor_scope)
     editor = editor_scope["Editor"]()
-    editor.begin(new_window=True), editor.open("traceback.txt", 1), editor.end()
+    editor.begin(new_window=True)
+    editor.open("traceback.txt", 1)
+    editor.end()
     starting = project_root / ".renforge" / "control" / "bridge.json"
     # reserved before spawn; fake popen overwrote it to ready for the ping path
     assert starting.exists()
