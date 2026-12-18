@@ -13,6 +13,8 @@ versioning.
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 - Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` text needs
   the new `authorize=true`, because lint runs that text's init code.
+- Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
+  the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
 
 ### Fixed
 

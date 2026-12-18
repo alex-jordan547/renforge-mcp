@@ -75,8 +75,8 @@ def create_app() -> Any:
         "renforge_get_errors after risky actions or a stopped process. "
         "RENFORGE_POLICY defaults to off; when set to enforce, destructive and "
         "open-world operations (eval, quit, load, reload_script, "
-        "renforge_validate with staged, and matching scenario steps) require "
-        "authorize=true or an allowlist."
+        "renforge_validate with staged, renforge_wait_until with expr, and "
+        "matching scenario steps) require authorize=true or an allowlist."
     )
     try:
         app = backend_cls("renforge", instructions=instructions)

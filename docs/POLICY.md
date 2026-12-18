@@ -9,8 +9,8 @@ while `renforge_control(action="quit")` is destructive, or that a
 RenForge therefore evaluates an **operation-level policy** after the MCP
 backend has validated the tool arguments and **before** the implementation
 runs. Denied calls return a structured `POLICY_DENIED` payload and never reach
-`live.eval_expr`, `live.control`, `live.saves`, `live.run_scenario`, or
-`validate_project`.
+`live.eval_expr`, `live.control`, `live.saves`, `live.run_scenario`,
+`live.wait_until`, or `validate_project`.
 
 ## Risk classes
 
@@ -19,7 +19,7 @@ runs. Denied calls return a structured `POLICY_DENIED` payload and never reach
 | `observational` | Read-only (for example `saves action=list`) | Allowed |
 | `mutating` | Recoverable live-state change (`advance`, `save`) | Allowed |
 | `destructive` | Replaces or discards live state (`quit`, `load`, `reload_script`, `quick_load`) | Denied unless authorized |
-| `open_world` | Arbitrary Python / unconstrained side effects (`eval`, scenario `eval` steps, `validate` with `staged`) | Denied unless authorized |
+| `open_world` | Arbitrary Python / unconstrained side effects (`eval`, scenario `eval` steps, `validate` with `staged`, `wait_until` with `expr`) | Denied unless authorized |
 | `malformed` | Parameters do not identify a known operation | Always denied in enforce mode |
 | `unmanaged` | Tools outside this model | Allowed (compatibility) |
 
@@ -30,6 +30,7 @@ Covered tools:
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
 - `renforge_validate` — `open_world` as `renforge_validate.staged` with non-empty `staged` bytes (lint runs their `init` code with the server's privileges, like `renforge_eval`); without `staged` it is `observational`: it lints only the project's own code, as a launch runs it
+- `renforge_wait_until` — `open_world` as `renforge_wait_until.expr` with an `expr` condition (it runs in the game, like a scenario `wait` step); `observational` for a label or screen
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
 
 ## Authorization
