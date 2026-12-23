@@ -401,7 +401,7 @@ def test_catalog_states_exact_runtime_and_filesystem_contracts() -> None:
     assert "does not resolve label names" in launch.parameters["warp"].lower()
     assert "never deletes" in launch.parameters["persistent"].lower()
     assert "game/" in launch.description
-    assert ".renforge/control" in launch.description
+    assert "bridge control directory" in launch.description
     assert "arbitrary save directory" in launch.parameters["savedir"].lower()
     assert "user's normal" in launch.parameters["savedir"].lower()
     assert "`existing`" in launch.parameters["savedir"]
@@ -440,7 +440,7 @@ def test_catalog_states_exact_runtime_and_filesystem_contracts() -> None:
 
     autopilot = definitions["renforge_autopilot"].description.lower()
     assert "fresh session" in autopilot
-    assert ".renforge/autopilot.json" in autopilot
+    assert "per-project runtime" in autopilot and "autopilot.json" in autopilot
     assert "current state" not in autopilot
 
     web_build = definitions["renforge_web_build"].description.lower()

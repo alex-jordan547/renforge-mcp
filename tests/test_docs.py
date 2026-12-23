@@ -58,7 +58,7 @@ def test_mcp_docs_document_shadow_validation_limits_and_links() -> None:
     assert "linked_directory_assets_placeholders" in text
     assert "zero-byte placeholder" in text
     assert "keep_shadow=true" in text
-    assert ".renforge/activity.jsonl" in text
+    assert "RENFORGE_RUNTIME_DIR" in text
 
 
 def test_runtime_policy_docs_cover_model_and_compatibility() -> None:

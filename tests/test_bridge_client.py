@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from renforge.runtime_paths import bridge_control_dir
 from renforge.bridge.client import (
     BridgeClient,
     BridgeConfig,
@@ -481,7 +482,7 @@ def _write_ready_bridge_info(
         "token": token or _token(),
     }
     payload.update(overrides)
-    path = project_root / ".renforge" / "control" / "bridge.json"
+    path = bridge_control_dir(project_root) / "bridge.json"
     atomic_write_private_json(path, payload, max_bytes=16 * 1024)
     return payload
 
@@ -580,7 +581,7 @@ def test_bridge_info_rejects_invalid_ready_payload(tmp_path: Path, mutate) -> No
         "token": _token(),
     }
     mutate(payload)
-    path = root / ".renforge" / "control" / "bridge.json"
+    path = bridge_control_dir(root) / "bridge.json"
     atomic_write_private_json(path, payload, max_bytes=16 * 1024)
 
     with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$") as excinfo:
@@ -607,13 +608,13 @@ def test_bridge_info_rejects_symlink_metadata_file(tmp_path: Path) -> None:
 def test_ensure_control_dir_rejects_symlink_control_path(tmp_path: Path) -> None:
     from renforge.bridge.control import ensure_control_dir
     from renforge.launch_env import LaunchError
+    from renforge.runtime_paths import bridge_control_dir, ensure_project_state_dir
 
     root = _control_project(tmp_path)
-    renforge = root / ".renforge"
-    renforge.mkdir()
+    ensure_project_state_dir(root)
     real = tmp_path / "elsewhere"
     real.mkdir()
-    (renforge / "control").symlink_to(real)
+    bridge_control_dir(root).symlink_to(real, target_is_directory=True)
 
     with pytest.raises(LaunchError) as excinfo:
         ensure_control_dir(root)
@@ -666,6 +667,7 @@ def test_from_project_ignores_legacy_bridge_json(tmp_path: Path) -> None:
     root = _control_project(tmp_path)
     ensure_control_dir(root)
     legacy = root / ".renforge" / "bridge.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text(
         json.dumps(
             {

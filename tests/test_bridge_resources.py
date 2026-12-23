@@ -34,7 +34,7 @@ def test_bridge_rpy_exposes_expected_symbols() -> None:
         "O_EXCL",
         "os.path.isabs",
         "os.path.realpath",
-        "renforge directory must not be a symlink",
+        "control directory parent must not be a symlink",
     ]
     for token in required:
         assert token in content, f"missing expected symbol: {token}"
@@ -50,8 +50,9 @@ def test_bridge_rpy_exposes_expected_symbols() -> None:
     for token in forbidden:
         assert token not in content, f"legacy or unsafe symbol still present: {token!r}"
 
-    # Ready publication must target the private control path only.
-    assert 'join(project_root, ".renforge", "control", "bridge.json")' in content
+    # Ready publication must target the launcher-provided control directory only.
+    assert 'join(_renforge_bridge_control_dir(project_root), "bridge.json")' in content
+    assert 'RENFORGE_BRIDGE_CONTROL_DIR' in content
     # Invalid identity must emit the mismatch marker rather than return silently.
     assert "_RENFORGE_BRIDGE_STARTUP_IDENTITY_MISMATCH" in content
     assert "identity_ok" in content

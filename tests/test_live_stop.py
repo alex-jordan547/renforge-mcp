@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from renforge.bridge.client import BridgeError
+from renforge.runtime_paths import bridge_control_dir
 from renforge.save_isolation import LaunchIsolation, host_renpy_root
 from renforge.tools import live
 
@@ -46,7 +47,7 @@ def _make_project(tmp_path: Path, *, with_ready_bridge: bool = False, with_legac
         session_id = _session_id(str(project))
         token = _token(str(project))
         atomic_write_private_json(
-            project / ".renforge" / "control" / "bridge.json",
+            bridge_control_dir(project) / "bridge.json",
             {
                 "schema_version": 1,
                 "protocol_version": 1,

@@ -17,7 +17,6 @@ Ren'Py menu screens: https://www.renpy.org/doc/html/menus.html#menu-arguments
 
 from __future__ import annotations
 
-import json
 import time
 from collections import deque
 from pathlib import Path
@@ -27,6 +26,8 @@ from .bridge.launcher import launch_with_bridge
 from .project import RenpyProject
 from .scanner import scan_project
 from .sdk import RenpySdk
+from .runtime_paths import autopilot_progress_path, ensure_project_state_dir
+from .util.files import write_json_atomic
 
 
 def _story_labels(project_path: str | Path) -> set[str]:
@@ -59,9 +60,9 @@ def autopilot(
 ) -> dict[str, Any]:
     """Explore the game and return a coverage/crash report.
 
-    After each run a partial report is written to
-    ``<project>/.renforge/autopilot.json`` and passed to ``progress_callback``
-    (if given), so long explorations can be followed incrementally.
+    After each run a partial report is written to the per-project runtime
+    ``autopilot.json`` and passed to ``progress_callback`` (if given), so long
+    explorations can be followed incrementally.
     """
     total_labels = _story_labels(project.root)
 
@@ -74,7 +75,7 @@ def autopilot(
     seen_prefixes: set[tuple[int, ...]] = set()
     runs = 0
 
-    progress_path = project.cache_dir / "autopilot.json"
+    progress_path = autopilot_progress_path(project.root)
 
     def _report(done: bool) -> dict[str, Any]:
         covered = sorted(total_labels & reached)
@@ -96,8 +97,9 @@ def autopilot(
     def _emit(done: bool) -> None:
         report = _report(done)
         try:
-            progress_path.write_text(json.dumps(report), encoding="utf-8")
-        except OSError:
+            ensure_project_state_dir(project.root)
+            write_json_atomic(progress_path, report, mode=0o600, follow_symlinks=False)
+        except Exception:
             pass
         if progress_callback is not None:
             try:

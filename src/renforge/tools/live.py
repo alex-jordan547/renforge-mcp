@@ -30,7 +30,7 @@ from ..bridge.launcher import (
     launch_with_bridge,
     normalize_language,
 )
-from ..captures import validate_capture_name, write_project_capture
+from ..captures import relative_capture_path, validate_capture_name, write_project_capture
 from ..effect_wait import expected_events_for_action
 from ..effect_wait import wait_for_effect as _wait_for_business_effect
 from ..launch_env import LaunchError, display_none_error
@@ -1631,8 +1631,8 @@ def saves(
         return _with_client(project_path, lambda client: client.list_slots(regexp=regexp))
 
     try:
-        # list_user only reads, so it must not create the project's .renforge.
-        project = RenpyProject(Path(project_path), create_cache=action != "list_user")
+        # Runtime tools create only the project-local state directories they need.
+        project = RenpyProject(Path(project_path), create_cache=False)
     except Exception as exc:
         failure = {
             "ok": False,
@@ -2899,7 +2899,7 @@ def run_scenario(
         "failed": failed,
         "duration_ms": duration_ms,
         "files_touched": [
-            _project_relative_path(project_path, path) for path in capture_paths
+            relative_capture_path(project_path, path) for path in capture_paths
         ],
         "steps": results,
     }
