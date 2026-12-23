@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from ..project import RenpyProject
 from ..runtime_paths import newest_state_path, state_path_candidates
 from ..sdk import get_or_install_sdk
 from ..scanner import scan_project
+from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
 
 _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -55,20 +57,26 @@ def resolve_game_file_path(
     elif normalized == "game":
         return {"ok": False, "error": "path is required to point to a file inside game/"}
 
-    candidate = game_root / normalized
+    # The path names a file under game/; links in it are followed only as
+    # the project scans follow them: to a file inside game/, and a link at
+    # the leaf only to a script. The path checked is the path read.
+    candidate = Path(os.path.normpath(game_root / normalized))
+    if not candidate.is_relative_to(game_root):
+        return {"ok": False, "error": "path must be inside game/"}
+    # Nor through a game/ that is the project root or lies in RenForge's state.
+    game_real = game_scan_root(game_root, root)
+    if game_real is None:
+        return {"ok": False, "error": "path must be inside game/"}
     try:
         target = candidate.resolve()
-    except OSError as exc:
+        leaf_is_link = is_link(candidate)
+    except (OSError, RuntimeError) as exc:
         return {"ok": False, "error": f"invalid path: {type(exc).__name__}: {exc}"}
-
-    try:
-        if not target.is_relative_to(game_root):
-            return {"ok": False, "error": "path must be inside game/"}
-    except Exception:
-        if str(target).startswith(str(game_root)):
-            pass
-        else:
-            return {"ok": False, "error": "path must be inside game/"}
+    if (
+        not resolved_inside(target, game_real)
+        or (leaf_is_link and not target.name.endswith(SCRIPT_SUFFIX))
+    ):
+        return {"ok": False, "error": "path must be inside game/"}
 
     if not target.is_file():
         return {"ok": False, "error": f"path does not point to a file: {target}"}
@@ -82,7 +90,8 @@ def resolve_game_file_path(
         return {"ok": False, "error": f"file is too large ({size} bytes > {max_bytes})"}
 
     try:
-        text = target.read_text(encoding="utf-8", errors="replace")
+        # Pin the resolved directories and refuse a replacement link at any level.
+        text = read_text_nofollow(target, errors="replace")
     except Exception as exc:
         return {"ok": False, "error": f"cannot read file: {type(exc).__name__}: {exc}"}
 
@@ -97,18 +106,22 @@ def _story_map_signature(
     project_root: Path,
 ) -> tuple[tuple[tuple[str, int, int], ...], tuple[tuple[str, int, int], ...]]:
     game_root = project_root / "game"
-    entries: list[tuple[str, int, int]] = []
-    if game_root.exists():
-        for file_path in sorted(game_root.rglob("*.rpy")):
-            try:
-                stats = file_path.stat()
-            except OSError:
+    entries: list[tuple[str, int, int, int, int]] = []
+    # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
+    game_real = game_scan_root(game_root, project_root)
+    if game_root.exists() and game_real is not None:
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root, game_real) for name in names)
+        for file_path in sorted(path for path in scripts if path.name.endswith(".rpy")):
+            stats = scan_stat(file_path, game_real)
+            if stats is None:
                 continue
             try:
                 relative = str(file_path.relative_to(project_root))
             except ValueError:
                 continue
-            entries.append((relative, stats.st_mtime_ns, stats.st_size))
+            # The file's identity too: a link (or game/ itself) moved to another
+            # file with the same size and time must not reuse the cached map.
+            entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
     autopilot_signature = []
     for autopilot in state_path_candidates(project_root, "autopilot.json"):

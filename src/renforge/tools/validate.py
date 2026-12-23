@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..editor.exceptions import EditorError
-from ..editor.shadow import ShadowLintResult, validate_shadow_project
+from ..editor.shadow import ShadowLintResult, resolve_shadow_media_mode, validate_shadow_project
 from ..project import RenpyProject
 from ..sdk import get_or_install_sdk
 
@@ -131,6 +131,20 @@ def _clean_tree_exclusions(project_root: Path) -> tuple[set[str], tuple[str, ...
     return names, _ARTIFACT_PREFIXES
 
 
+def _placeholder_hint(ok: bool, placeholders: int, media_placeholders: int) -> str | None:
+    if not media_placeholders or ok or resolve_shadow_media_mode() == "copy":
+        return None
+    # Lint runs the project's init code first, and a placeholder is an
+    # empty file: a failure may come from that, not from the project.
+    # Copy mode does not reach linked-directory placeholders, so the hint
+    # is given only when some project media was a placeholder.
+    return (
+        f"{placeholders} file(s) in the shadow were zero-byte placeholders. If the failure "
+        "comes from init code that reads media bytes, start the server with "
+        "RENFORGE_SHADOW_MEDIA=copy and validate again (files in linked directories stay placeholders)."
+    )
+
+
 def _result_payload(
     result: ShadowLintResult,
     *,
@@ -156,6 +170,9 @@ def _result_payload(
         "stdout": result.stdout,
         "stderr": result.stderr,
     }
+    hint = _placeholder_hint(result.ok, result.placeholders, result.media_placeholders)
+    if hint:
+        payload["hint"] = hint
     if keep_shadow:
         payload["shadow_path"] = result.shadow_path
     return payload
@@ -226,6 +243,16 @@ def validate_project(
             "code": exc.code,
             "details": dict(exc.details),
         }
+        lint = exc.details.get("lint")
+        if isinstance(lint, dict):
+            # Cleanup failed after lint finished: the verdict is in details.
+            hint = _placeholder_hint(
+                bool(lint.get("ok")),
+                int(lint.get("placeholders") or 0),
+                int(lint.get("media_placeholders") or 0),
+            )
+            if hint:
+                payload["hint"] = hint
         shadow_path = shadow_root if shadow_root is not None else None
         if keep_shadow and shadow_path is not None and shadow_path.is_dir():
             payload["shadow_path"] = str(shadow_path)

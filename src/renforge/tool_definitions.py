@@ -14,6 +14,7 @@ from .tool_schema import (
     _SCROLL_SCHEMA,
     _SEND_INPUT_ONEOF,
     _STATE_PROFILES,
+    _VARIABLE_NAME_SCHEMA,
     _WAIT_UNTIL_ONEOF,
     _enum,
     _limits,
@@ -74,7 +75,9 @@ _ISOLATION_PARAMETERS = {
     "home": (
         "Process HOME for the launched game. Omitted, empty, or `auto` follows "
         "`savedir`: a private directory for `savedir=temporary`, so preferences "
-        "and `~/.renpy` writes miss the user's files, otherwise the host HOME. "
+        "and `~/.renpy` writes miss the user's files; the host HOME for "
+        "`savedir=existing`; and for a `savedir` path what `RENFORGE_ISOLATION` "
+        "selects (the host HOME unless it is `temporary`). "
         "Pass `temporary` or `existing` to choose explicitly. Any other non-empty "
         "value is an explicit HOME path."
     ),
@@ -237,12 +240,14 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "using the bridge control directory's `artifacts.json` when available plus the known `zzrenforge_*` and "
             "`00renforge_session_*` prefixes. Linked directories are never copied byte-for-byte and are reported in "
             "`skipped_links`; a link under `game/` (case-insensitive) is scanned read-only with an entry cap and time "
-            "budget for `.rpy`/`.rpym` source, and `complete`/`ok` are false when source is found or the target cannot "
+            "budget for scripts Ren'Py loads (`.rpy`/`.rpym`, a compiled `.rpyc`/`.rpymc`, or `*_ren.py`), and "
+            "`complete`/`ok` are false when one is found or the target cannot "
             "be inspected. A fully scanned source-free linked asset directory is represented by zero-byte placeholder "
             "files for lint (counted as files, not bytes; `degraded=true`), so expected image/audio names still "
             "resolve without copying asset bytes. Media files (images, audio, fonts, video) are also represented by "
             "zero-byte placeholders by default: lint resolves their names, not their contents, and init code that "
-            "opens media bytes sees empty files. Set `RENFORGE_SHADOW_MEDIA=copy` for a faithful shadow; media bytes "
+            "opens media bytes sees empty files, so a failed result that used placeholders carries a `hint`. Set "
+            "`RENFORGE_SHADOW_MEDIA=copy` for a faithful shadow; media bytes "
             "then count toward the byte quota. Other files are copied. Quotas default to 10000 files, "
             "500 MiB, and 50000 directories (media placeholders count as files, not bytes) and are configurable with "
             "`RENFORGE_SHADOW_MAX_FILES`, `RENFORGE_SHADOW_MAX_BYTES`, and `RENFORGE_SHADOW_MAX_DIRS`. Lint "
@@ -925,9 +930,13 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active live session.",
-            "name": "Variable name to set.",
+            "name": (
+                "Store variable to set: a Python identifier that is not a keyword. A dotted name such as `a.b` "
+                "is refused."
+            ),
             "value": "Value to write to the variable (JSON-compatible serializable object).",
         },
+        parameter_schemas={"name": _VARIABLE_NAME_SCHEMA},
     ),
     "renforge_get_var": ToolDefinition(
         description=(
@@ -1120,7 +1129,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Project root of the live session.",
             "steps": (
                 "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, "
-                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`."
+                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`. A `set` step maps "
+                "store variable names (Python identifiers that are not keywords) to values and writes nothing if any "
+                "name is refused."
             ),
             "name": "Scenario name used for logs and output grouping.",
             "timeout": "Total finite wall-time budget from 0 through 600 seconds.",

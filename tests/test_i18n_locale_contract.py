@@ -399,3 +399,64 @@ class TestI18nScannerOnRealSource:
         assert code == 0
         assert payload["status"] == "GREEN"
         assert payload["summary"]["unusedKeyCount"] == 0
+
+
+def _dashboard_error_codes(source: str) -> set[str]:
+    """Every error code ui/server.py can return, read from its ``code=`` arguments.
+
+    A literal, or each branch of ``"a" if ... else "b"``, is collected. A name
+    is accepted only as a parameter of the function it is used in (a helper
+    that forwards ``code``); its callers pass literals, which are collected
+    where they are called. Anything else (an f-string, a computed value)
+    fails, because its codes cannot be listed here.
+    """
+    import ast
+
+    codes: set[str] = set()
+    unlisted: list[str] = []
+
+    def collect(value: ast.expr, params: set[str]) -> None:
+        if isinstance(value, ast.Constant):
+            if isinstance(value.value, str):
+                codes.add(value.value)
+        elif isinstance(value, ast.IfExp):
+            collect(value.body, params)
+            collect(value.orelse, params)
+        elif isinstance(value, ast.Name) and value.id in params:
+            pass
+        else:
+            unlisted.append(f"line {value.lineno}: {ast.unparse(value)}")
+
+    def visit(node: ast.AST, params: set[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = node.args
+            params = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+        if isinstance(node, ast.Call):
+            callee = node.func
+            name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
+            if name != "close":  # websocket.close(code=4401) is a close code
+                for keyword in node.keywords:
+                    if keyword.arg == "code":
+                        collect(keyword.value, params)
+        for child in ast.iter_child_nodes(node):
+            visit(child, params)
+
+    visit(ast.parse(source), set())
+    assert unlisted == [], "error codes this test cannot enumerate"
+    return codes
+
+
+def test_every_dashboard_error_code_has_a_message() -> None:
+    # A code with no errors.ts case shows the dashboard's generic
+    # "unexpected" message instead of naming what was wrong.
+    server = (REPO_ROOT / "src" / "renforge" / "ui" / "server.py").read_text(encoding="utf-8")
+    codes = _dashboard_error_codes(server)
+    assert {"launch_display_invalid", "launch_audio_invalid", "warp_target_invalid"} <= codes
+    cases = set(re.findall(r'case "([a-z_]+)":', (I18N_DIR / "errors.ts").read_text(encoding="utf-8")))
+    english = _load_json(EN_FILE)["errors"]
+    assert sorted(codes - cases) == []
+    assert sorted(code for code in codes if code not in english) == []
+    # The dashboard has no fallback language, so a code missing here shows
+    # its raw key to a Chinese reader.
+    chinese = _load_json(ZH_FILE)["errors"]
+    assert sorted(code for code in codes if code not in chinese) == []

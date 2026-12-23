@@ -10,7 +10,7 @@ import struct
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Iterable, NoReturn, Union
+from typing import Any, Iterable, Iterator, NoReturn, Union
 
 DATA_ENCODING: str = "utf-8"
 FILE_MODE: int = 0o644
@@ -42,6 +42,10 @@ def _open_regular_nofollow(path: Path) -> tuple[int, os.stat_result]:
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    # A file swapped for a FIFO after the lstat above would block the open
+    # until a writer appears; non-blocking, it returns and fstat refuses it.
+    # The flag changes nothing for a regular file.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     fd = os.open(str(target), flags)
     try:
         opened = os.fstat(fd)
@@ -72,6 +76,90 @@ def hash_file_nofollow(path: Path) -> str:
         return digest.hexdigest()
     finally:
         os.close(fd)
+
+
+def resolved_inside(path: Path, root: Path) -> bool:
+    """Compare canonical paths without conflating case-sensitive Windows siblings."""
+    if not path.is_relative_to(root):
+        return False
+    prefix = path.parts[:len(root.parts)]
+    if prefix == root.parts:
+        return True
+    # Windows path equality folds case even on a case-sensitive directory.
+    # Accept a different spelling only when it names the same directory.
+    identity = _folder_id(root)
+    return identity is not None and _folder_id(Path(*prefix)) == identity
+
+
+def resolves_inside(path: Path, root: Path) -> bool:
+    """Whether ``path``, after following links, is ``root`` or inside it.
+
+    A project's ``game`` folder can itself be a link; scanning through one
+    that points elsewhere would read files outside the project.
+    """
+    try:
+        return resolved_inside(Path(path).resolve(), Path(root).resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+# RenForge's own state in a project (project.RENFORGE_CACHE_DIR).
+PROJECT_STATE_DIR: str = ".renforge"
+
+
+def game_scan_root(game: Path, project_root: Path) -> Path | None:
+    """Where the project's ``game`` folder really is, or None when no scan may read it.
+
+    ``game`` can itself be a link. It is scanned only when it resolves to a
+    folder strictly inside *project_root* and outside RenForge's own state
+    folder: a ``game/`` that is the project root, or that lies in that
+    state, would make a scan or the dashboard file view read RenForge's
+    state as game files.
+    """
+    try:
+        root = Path(project_root).resolve()
+        real = Path(game).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if real == root or not resolved_inside(real, root) or real.is_relative_to(root / PROJECT_STATE_DIR):
+        return None
+    # By identity too: on a case-insensitive volume (macOS) ``.RENFORGE`` is
+    # the state folder, yet not string-relative to ``.renforge``.
+    refused = {_folder_id(root), _folder_id(root / PROJECT_STATE_DIR)} - {None}
+    folder = real
+    while folder != root:
+        if _folder_id(folder) in refused:
+            return None
+        folder = folder.parent
+    return real
+
+
+def _folder_id(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of *path*, or None when it is missing or has no file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _open_project_file(path: Path) -> int:
+    """Open an approved canonical path through pinned directory handles."""
+    if os.name != "nt" and not _posix_dir_fd_supported():
+        raise OSError(errno.ENOTSUP, "directory-relative reads unavailable", str(path))
+    try:
+        fd, _opened = open_regular_at_nofollow(path.parent, path.name)
+    except ValueError as exc:
+        raise OSError(errno.ELOOP, "invalid project file path", str(path)) from exc
+    return fd
+
+
+def read_text_nofollow(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """Read a canonical regular file, refusing links in every component."""
+    fd = _open_project_file(path)
+    # Text mode, like Path.read_text: universal newlines.
+    with open(fd, "r", encoding=encoding, errors=errors) as handle:
+        return handle.read()
 
 
 def copy_regular_file_nofollow(
@@ -544,18 +632,27 @@ def _open_directory_chain_nofollow_posix(
     action: str = "atomic-write",
     create: bool = False,
 ) -> int:
-    """Open every directory component relative to the previously pinned one."""
+    """Open every directory component relative to the previously pinned one.
+
+    Only the last component is opened for reading (a caller lists it or
+    fsyncs it). Each ancestor is opened search-only where the platform has
+    such a handle, so a folder below an ancestor the user may traverse but
+    not list is still reached.
+    """
     target = _absolute_path(path)
     flags = _open_flags(os.O_RDONLY, getattr(os, "O_DIRECTORY", 0), getattr(os, "O_NOFOLLOW", 0))
+    ancestor_flags = _ancestor_open_flags(flags)
     anchor = Path(target.anchor) if target.anchor else Path.cwd()
-    fd = os.open(str(anchor), flags)
+    relative_parts = target.parts[1:] if target.anchor else target.parts
+    fd = _open_ancestor_posix(str(anchor), ancestor_flags if relative_parts else flags, flags)
     try:
-        relative_parts = target.parts[1:] if target.anchor else target.parts
         current_path = anchor
-        for part in relative_parts:
+        last = len(relative_parts) - 1
+        for index, part in enumerate(relative_parts):
             current_path = current_path / part
+            part_flags = flags if index == last else ancestor_flags
             try:
-                child_fd = os.open(part, flags, dir_fd=fd)
+                child_fd = _open_ancestor_posix(part, part_flags, flags, dir_fd=fd)
             except FileNotFoundError:
                 if not create:
                     raise
@@ -563,7 +660,7 @@ def _open_directory_chain_nofollow_posix(
                     os.mkdir(part, dir_fd=fd)
                 except FileExistsError:
                     pass
-                child_fd = os.open(part, flags, dir_fd=fd)
+                child_fd = _open_ancestor_posix(part, part_flags, flags, dir_fd=fd)
             except OSError as exc:
                 try:
                     child = os.stat(part, dir_fd=fd, follow_symlinks=False)
@@ -584,6 +681,36 @@ def _open_directory_chain_nofollow_posix(
     except Exception:
         os.close(fd)
         raise
+
+
+def _ancestor_open_flags(read_flags: int) -> int:
+    """Flags for a directory that is only traversed, never listed.
+
+    Linux has ``O_PATH`` and some other systems ``O_SEARCH``; both need only
+    search permission on the folder. With ``O_DIRECTORY`` and ``O_NOFOLLOW``
+    kept, a link in that place still fails the open. A platform with neither
+    opens the ancestor for reading, as before.
+    """
+    search = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+    if not search:
+        return read_flags
+    return _open_flags(search, getattr(os, "O_DIRECTORY", 0), getattr(os, "O_NOFOLLOW", 0))
+
+
+def _open_ancestor_posix(name: str, flags: int, read_flags: int, *, dir_fd: int | None = None) -> int:
+    """Open one chain component with *flags*, or with *read_flags* where they are refused.
+
+    *flags* may be the search-only flags of :func:`_ancestor_open_flags`.
+    Only ``EINVAL`` for those flags falls back; any other error is raised.
+    """
+    try:
+        return os.open(name, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        # A kernel older than the headers Python was built with rejects the
+        # search-only flag itself; fall back to the read-only open.
+        if flags == read_flags or exc.errno != errno.EINVAL:
+            raise
+        return os.open(name, read_flags, dir_fd=dir_fd)
 
 
 def _lstat_at_posix(dir_fd: int, name: str) -> os.stat_result | None:
@@ -902,6 +1029,250 @@ def _component_is_link(path: Path) -> bool:
     if os.name == "nt":
         return path.is_symlink() or _win_is_reparse(path)
     return _is_symlink(path)
+
+
+# A Windows reparse tag with this bit is a name surrogate: it redirects to
+# another file or folder (symlinks, junctions and the like). Cloud-file
+# placeholders and deduplicated files lack it.
+_REPARSE_TAG_NAME_SURROGATE: int = 0x20000000
+
+
+def _windows() -> bool:
+    return os.name == "nt"
+
+
+def _lstat(path: Path) -> os.stat_result:
+    return os.lstat(path)
+
+
+def is_link(path: Path) -> bool:
+    """True when *path* itself is a symlink or, on Windows, a junction or other name-surrogate reparse point.
+
+    Only these redirect to another tree. Other Windows reparse points, such
+    as cloud-file placeholders (OneDrive Files On-Demand) or deduplicated
+    files, are ordinary folders and files to a project scan; a reparse point
+    whose tag cannot be read counts as a link. A missing path is not a link;
+    any other ``lstat`` error is raised.
+    """
+    try:
+        st = _lstat(Path(path))
+    except FileNotFoundError:
+        return False
+    return _stat_is_link(st)
+
+
+def _stat_is_link(st: os.stat_result) -> bool:
+    """:func:`is_link` for an ``lstat`` result."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if not _windows() or not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+        return False
+    # A tag of 0 (unreadable, or a non-surrogate point lstat traversed)
+    # counts as a link. That is the safe side: a link is resolved and must
+    # stay inside the scanned tree, so misclassifying a placeholder as a
+    # link costs a resolve, never a skipped folder that stays inside.
+    tag = getattr(st, "st_reparse_tag", 0)
+    return not tag or bool(tag & _REPARSE_TAG_NAME_SURROGATE)
+
+
+SCRIPT_SUFFIX: str = ".rpy"
+
+
+def scan_target(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> Path | None:
+    """The path a scan of *tree* reads for *path*, or None when it must not follow it.
+
+    *tree* is the scanned folder (a project's ``game/``), already resolved,
+    and *path* names an entry of a folder known to be inside it: one
+    :func:`walk_project` yielded, or *tree* itself. Such an entry that is
+    not a link is returned as given. A link is resolved once, strictly
+    (a dangling link or a loop is refused), and returned resolved only when
+    the target is inside *tree* and, when *suffix* is given, its name ends
+    in *suffix*. A game folder is untrusted: a link in it must not make a
+    scan read RenForge's own state, another project file, or anything else
+    on the machine. The caller reads exactly the returned path, without
+    following a link at its leaf (:func:`read_project_text`), so what was
+    checked is what is read.
+    """
+    target = Path(path)
+    try:
+        if not is_link(target):
+            return target
+        real = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved_inside(real, tree) or (suffix is not None and not real.name.endswith(suffix)):
+        return None
+    return real
+
+
+def link_refused(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> bool:
+    """Whether *path* is a link that :func:`scan_target` refuses.
+
+    Unlike :func:`scan_target`, which fails closed, an entry whose link
+    state cannot be read raises that ``OSError``: it is not known to be a
+    link, so a caller that must not miss a script reports the error
+    instead of skipping it.
+    """
+    if not is_link(Path(path)):
+        return False
+    try:
+        real = path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError, RuntimeError):
+        return True
+    except OSError as exc:
+        if _is_loop_error(exc):
+            return True
+        raise
+    return not resolved_inside(real, tree) or (suffix is not None and not real.name.endswith(suffix))
+
+
+def scan_stat(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> os.stat_result | None:
+    """The ``stat`` of what a scan of *tree* reads for *path* (see :func:`scan_target`), or None.
+
+    One ``lstat`` for an entry that is not a link, so listing a large
+    project costs no more than before.
+    """
+    try:
+        st = _lstat(path)
+        if not _stat_is_link(st):
+            return st
+    except OSError:
+        return None
+    target = scan_target(path, tree, suffix=suffix)
+    if target is None:
+        return None
+    try:
+        return target.stat()
+    except OSError:
+        return None
+
+
+def read_project_text(
+    path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
+) -> str:
+    """Read a file found by a scan of the resolved *tree*, following a link only as :func:`scan_target` allows.
+
+    Raises ``OSError`` for a link that leads out of *tree*, to a name
+    without *suffix*, or nowhere, and for anything that is not a regular
+    file (a link swapped in after the check included).
+    """
+    return read_text_nofollow(_checked_target(path, tree, suffix), encoding=encoding, errors=errors)
+
+
+def read_project_lines(
+    path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
+) -> list[str]:
+    """:func:`read_project_text` split as ``readlines`` splits it, without holding the whole text as well."""
+    fd = _open_project_file(_checked_target(path, tree, suffix))
+    with open(fd, "r", encoding=encoding, errors=errors) as handle:
+        return handle.readlines()
+
+
+def _checked_target(path: Path, tree: Path, suffix: str) -> Path:
+    target = scan_target(path, tree, suffix=suffix)
+    if target is None:
+        raise OSError(errno.EACCES, "path leads out of the scanned folder", str(path))
+    # A walk may reach an ordinary file through an in-tree directory alias.
+    # Canonicalize only its parent, then pin every component during the open.
+    try:
+        parent = target.parent.resolve(strict=True)
+    except RuntimeError as exc:
+        raise OSError(errno.ELOOP, "loop in project directory", str(path)) from exc
+    if not resolved_inside(parent, tree):
+        raise OSError(errno.EACCES, "parent outside the scanned folder", str(path))
+    return parent / target.name
+
+
+def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Walk ``top`` like :func:`os.walk`, entering a linked folder only when it resolves inside ``tree``.
+
+    ``tree`` defaults to ``top``. Ren'Py enters a symlinked folder or
+    junction under ``game/`` (``renpy.loader.walkdir`` uses
+    ``DirEntry.is_dir()``), so a link that leads to another folder of the
+    scanned tree is walked. One that leads out of ``tree``, or whose link
+    state or target cannot be read (for example a POSIX folder listed
+    without search permission), is pruned. Pruning is done here because
+    ``os.walk`` and pathlib may enter a Windows junction, depending on the
+    Python version. A folder that is not a link lies inside its parent, so
+    it is entered without a resolve; only links cost one. Each real folder
+    is walked once: the folders reached without a link first, in
+    :func:`os.walk` order, then each linked folder not walked yet, under the
+    link's path. So a folder reachable both ways keeps its plain path, a
+    link loop ends, and links add no work to a scan. A link to ``top`` or
+    one of its ancestors is not entered: it would walk ``top`` again from
+    above. ``top`` itself is walked as given: a caller checks where it
+    leads first, with :func:`game_scan_root` or :func:`resolves_inside`.
+    Files are listed as found: a caller reads one with
+    :func:`read_project_text`.
+    """
+    try:
+        top_real = Path(top).resolve()
+        tree_real = top_real if tree is None else Path(tree).resolve()
+    except (OSError, RuntimeError):
+        return
+    # Folders by their real path as a string: Windows Path equality ignores
+    # case, and a case-sensitive folder there can hold Scenes and scenes.
+    # Both sides come from the file system's own names, so one folder is one key.
+    walked: set[str] = {os.fspath(top_real)}
+    covered: set[Path] = set()
+    _cover(top_real, tree_real, covered)
+    above_top = {os.fspath(folder) for folder in covered}
+    # Linked folders, walked after the plain tree: (path, real folder).
+    links: list[tuple[str, Path]] = []
+    yield from _walk_folders(os.fspath(top), top_real, tree_real, walked, links)
+    for path, real in links:  # grows while it is walked
+        key = os.fspath(real)
+        if key in walked or key in above_top:
+            continue
+        walked.add(key)
+        yield from _walk_folders(path, real, tree_real, walked, links)
+
+
+def _walk_folders(
+    top: str, top_real: Path, tree: Path, walked: set[str], links: list[tuple[str, Path]]
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """:func:`os.walk` of *top* entering only folders not yet walked; a linked folder is queued on *links*."""
+    real_of = {top: top_real}
+    for current, dirs, filenames in os.walk(top, followlinks=True):
+        current_real = real_of.pop(current, None)
+        kept = []
+        for name in dirs:
+            child = os.path.join(current, name)
+            found = _folder_real(Path(child), current_real, tree)
+            if found is None:
+                continue
+            real, linked = found
+            if linked:
+                links.append((child, real))
+            elif os.fspath(real) not in walked:
+                walked.add(os.fspath(real))
+                real_of[child] = real
+                kept.append(name)
+        dirs[:] = kept
+        yield current, dirs, filenames
+
+
+def _cover(folder: Path, tree: Path, covered: set[Path]) -> None:
+    """Add *folder* and its ancestors up to *tree* to *covered*, stopping at one already there."""
+    while folder not in covered:
+        covered.add(folder)
+        if folder == tree or folder.parent == folder or not folder.is_relative_to(tree):
+            return
+        folder = folder.parent
+
+
+def _folder_real(path: Path, parent_real: Path | None, tree: Path) -> tuple[Path, bool] | None:
+    """Where the folder *path* really is and whether it is a link, or None when the walk must not enter it."""
+    try:
+        linked = is_link(path)
+        if not linked and parent_real is not None:
+            return parent_real / path.name, False
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None  # fail closed: its link state or target cannot be read
+    if not resolves_inside(path, tree):
+        return None
+    return real, linked
 
 
 def _reject_link_components(path: Path, *, code: str, include_leaf: bool) -> Path:

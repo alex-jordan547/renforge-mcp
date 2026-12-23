@@ -68,6 +68,15 @@ environment; otherwise it launches directly (`display=auto` starts Xvfb and a
 dummy SDL audio driver when no display is available). Fully headless CI can
 wrap direct launches with `xvfb-run`.
 
+The injected bridge and Live Editor run as `init python` code, whose globals
+are the game's store, so a game variable named like a builtin or like one of
+the bridge's imports would replace it. `bridge/guard.py` rewrites the injected
+copy so each builtin read, and each top-level bridge import, uses a private
+`_rfb_` name, without changing line numbers. The builtin aliases are set on
+the `builtins` module, so they survive `renpy.reload_script()` wiping the
+store. Names Ren'Py rebinds in the store on purpose (its revertable containers,
+`eval`, `str`, `open`, `print`, `input`) keep their store meaning.
+
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the
 `starting`, `ready`, or `failed` result, and `renforge_stop` signals the launch
@@ -103,7 +112,8 @@ before that check; the namemap itself stays Node-keyed.
 
 RenForge follows that dump unwrap without waiting on a new SDK release and
 without patching installed `dump.py`. Each dump subprocess loads a temporary
-`.rpe.py` adapter from `RENPY_SEARCHPATH` that wraps `renpy.dump.dump` and,
+`.rpe` adapter (a zip whose `autorun.py` every Ren'Py 8 runs; `.rpe.py` came
+only in 8.3) from `RENPY_SEARCHPATH` that wraps `renpy.dump.dump` and,
 only when keys are not already strings, presents a string-keyed namemap for
 the duration of the dump. Because namemap keys remain `Node` objects even
 after upstream `dump.py` is fixed, the adapter still normalizes the map on

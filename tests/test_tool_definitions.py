@@ -612,6 +612,27 @@ def test_run_scenario_schema_rejects_payloads_runtime_rejects() -> None:
     assert not valid([{"capture": {"name": ".."}}])
 
 
+
+def test_variable_name_schemas_match_the_runtime_name_check() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+    from renforge.tools import live
+
+    tools = asyncio.run(create_app().list_tools())
+    schemas = {tool.name: tool.parameters for tool in tools}
+    set_var = Draft202012Validator(schemas["renforge_set_var"])
+    scenario = Draft202012Validator(schemas["renforge_run_scenario"])
+
+    # Exact on ASCII; any non-ASCII character is left to the runtime check,
+    # so the schema never refuses a name the game could hold.
+    for name in ("gold", "_x", "match", "type", "a1", "金币", "x\u00b7y", "", " ", "a.b", "1x", "a-b", "class", "None"):
+        accepted = set_var.is_valid({"project_path": "/tmp/game", "name": name, "value": 1})
+        if name.isascii() or live.is_variable_name(name):
+            assert accepted is live.is_variable_name(name), name
+        assert scenario.is_valid({"project_path": "/tmp/game", "steps": [{"set": {name: 1}}]}) is accepted, name
+    assert "keyword" in TOOL_DEFINITIONS["renforge_set_var"].parameters["name"]
+
 def test_get_var_description_does_not_promise_zero_user_code() -> None:
     description = TOOL_DEFINITIONS["renforge_get_var"].description.lower()
     assert "does not execute" not in description
@@ -654,3 +675,16 @@ def test_validate_tool_documents_the_clean_shadow_contract() -> None:
     assert "game-relative" in definition.parameters["staged"].lower()
     assert "shadow_path" in definition.parameters["keep_shadow"]
     assert definition.parameter_schemas["timeout"] == {"minimum": 0, "maximum": 600}
+
+
+def test_home_text_names_the_home_an_omitted_home_resolves_to(monkeypatch, tmp_path) -> None:
+    # Beside a savedir path, an omitted home follows RENFORGE_ISOLATION, so
+    # it is not always the host HOME.
+    from renforge import tool_definitions
+    from renforge.save_isolation import apply_launch_isolation_defaults
+
+    monkeypatch.setenv("RENFORGE_ISOLATION", "temporary")
+    assert apply_launch_isolation_defaults(savedir=str(tmp_path / "saves"), home=None)["home"] == "temporary"
+    home_text = tool_definitions._ISOLATION_PARAMETERS["home"]
+    assert "otherwise the host HOME" not in home_text
+    assert "`RENFORGE_ISOLATION`" in home_text

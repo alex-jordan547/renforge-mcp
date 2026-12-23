@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, List
 
 from .project import RenpyProject
+from .save_isolation import renpy_tool_environment
 from .sdk import get_or_install_sdk
 from .util.subprocess import run_command
 
@@ -33,6 +34,16 @@ def parse_lint_output(text: str) -> List[Dict[str, Any]]:
         ),
         re.compile(
             r"^\s*(?P<file>[^:\n]+):(?P<line>\d+):\s*(?P<message>.*?)\s*$",
+            re.IGNORECASE,
+        ),
+        # Same form with an explicit severity: "game/script.rpy:12 error: message".
+        re.compile(
+            r"^\s*(?P<file>[^:\n]+\.rpym?):(?P<line>\d+)\s+(?P<severity>warning|error|info|critical)\s*:\s*(?P<message>.*?)\s*$",
+            re.IGNORECASE,
+        ),
+        # Ren'Py 8 lint: "game/script.rpy:12 The jump is to nonexistent label 'x'."
+        re.compile(
+            r"^\s*(?P<file>[^:\n]+\.rpym?):(?P<line>\d+)\s+(?P<message>\S.*?)\s*$",
             re.IGNORECASE,
         ),
     )
@@ -162,6 +173,11 @@ def parse_lint_output(text: str) -> List[Dict[str, Any]]:
 
 
 def run_lint(project_root: str | Path, *, version: str = "stable", timeout: int = 180) -> dict[str, Any]:
+    """Run ``renpy lint`` on a project and return its parsed diagnostics.
+
+    The SDK runs under :func:`renpy_tool_environment`, so lint cannot read or
+    write the player's persistent data or saves.
+    """
     try:
         project = RenpyProject(Path(project_root).expanduser().resolve())
     except Exception as exc:
@@ -174,7 +190,8 @@ def run_lint(project_root: str | Path, *, version: str = "stable", timeout: int 
 
     try:
         command = project.lint_command(sdk)
-        result = run_command(command, timeout=timeout)
+        with renpy_tool_environment() as env:
+            result = run_command(command, timeout=timeout, env=env)
         raw = result.stdout or ""
         if result.stderr:
             raw = f"{raw}\n{result.stderr}" if raw else result.stderr

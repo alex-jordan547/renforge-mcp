@@ -237,3 +237,5 @@ Special thanks to the people who have contributed to RenForge:
 
 - [@AxelBeary](https://github.com/AxelBeary) — complete Simplified Chinese
   dashboard translation and related internationalization fixes.
+- [@Aaron-Fine](https://github.com/Aaron-Fine) — isolation of player saves and
+  preferences, Ren'Py integration tests, and fixes for lint and shadow projects.

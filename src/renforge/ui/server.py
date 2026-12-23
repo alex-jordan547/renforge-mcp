@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import stat
 from contextlib import asynccontextmanager
 import json
+import math
 import string
 import threading
 import webbrowser
@@ -22,12 +24,15 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .. import session_registry
 from ..bridge.launcher import normalize_language
-from ..launch_env import LaunchError
+from ..launch_env import AUDIO_STRATEGIES, LAUNCHABLE_DISPLAY_STRATEGIES, LaunchError
 from ..runtime_paths import newest_state_path
 from ..tools import live
 from ..tools import project_ops
+from ..translation import invalid_language
 from ..lint import run_lint
+from ..policy import CONTROL_ACTIONS
 from ..save_isolation import STATE_MODE_TOKENS, launch_state_mode_error
+from ..util.files import game_scan_root, scan_stat, walk_project
 from .activity import read_recent_activity, tail_activity
 from .graph import build_story_map, resolve_game_file_path, resolve_warp_target
 from .errors import error_response
@@ -69,6 +74,20 @@ def _unauthorized(_request: Request) -> JSONResponse:
 
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _finite_number(value: Any) -> bool:
+    """True for an int or finite float that is not a bool and fits in a float.
+
+    JSON integers have no size limit, so ``float()`` of a huge one raises
+    OverflowError; such a value is refused here instead of failing later.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _read_autopilot(project_root: Path) -> dict[str, Any]:
@@ -205,15 +224,23 @@ def _browse_project_directories(project_root: Path, root_id: str | None, raw_pat
     }
 
 
+def _is_scanned_script(path: Path, game_real: Path) -> bool:
+    stats = scan_stat(path, game_real)
+    return stats is not None and stat.S_ISREG(stats.st_mode)
+
+
 def _list_script_files(project_root: Path) -> dict[str, Any]:
     game_root = project_root / "game"
-    if not game_root.is_dir():
+    # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
+    game_real = game_scan_root(game_root, project_root)
+    if not game_root.is_dir() or game_real is None:
         return {"ok": True, "files": []}
     try:
         files = sorted(
-            "game/" + path.relative_to(game_root).as_posix()
-            for path in game_root.rglob("*.rpy")
-            if path.is_file()
+            "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
+            for folder, _dirs, names in walk_project(game_root, game_real)
+            for name in names
+            if name.endswith(".rpy") and _is_scanned_script(Path(folder) / name, game_real)
         )
     except OSError:
         return {"ok": False, "error": "could not list project scripts", "files": []}
@@ -544,30 +571,41 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             return _unauthorized(request)
         return JSONResponse(project_ops.languages(str(runtime.root)))
 
-    async def translation_stats(request: Request):
-        if not await _check_token(request):
-            return _unauthorized(request)
-        language = request.query_params.get("language")
+    def _translation_language(request: Request) -> tuple[str, JSONResponse | None]:
+        """Read the ``language`` query parameter, or a 400 when it is missing or not a name."""
+        language = request.query_params.get("language") or ""
         if not language:
-            return error_response(
+            return language, error_response(
                 code="translation_language_missing",
                 error="language is required",
                 status_code=400,
                 details={"parameter": "language"},
             )
+        refused = invalid_language(language)
+        if refused:
+            # It names a folder under game/tl; "/" or ".." would leave it.
+            return language, error_response(
+                code="translation_language_invalid",
+                error=refused["error"],
+                status_code=400,
+                details={"language": language},
+            )
+        return language, None
+
+    async def translation_stats(request: Request):
+        if not await _check_token(request):
+            return _unauthorized(request)
+        language, refused = _translation_language(request)
+        if refused is not None:
+            return refused
         return JSONResponse(project_ops.translation_stats(str(runtime.root), language))
 
     async def translation_strings(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
-        language = request.query_params.get("language")
-        if not language:
-            return error_response(
-                code="translation_language_missing",
-                error="language is required",
-                status_code=400,
-                details={"parameter": "language"},
-            )
+        language, refused = _translation_language(request)
+        if refused is not None:
+            return refused
         from ..translation import list_translation_strings
         return JSONResponse({"ok": True, "strings": list_translation_strings(runtime.root, language)})
 
@@ -717,6 +755,58 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             )
         return None
 
+    def _strategy_error(payload: dict[str, Any], field: str, allowed: frozenset[str], *, code: str):
+        """400 response when ``field`` is not one of the ``allowed`` strategies, else None."""
+        value = payload.get(field, "auto")
+        if not isinstance(value, str) or value.strip().casefold() not in allowed:
+            return error_response(
+                code=code,
+                error=f"{field} must be one of: {', '.join(sorted(allowed))}",
+                status_code=400,
+                details={field: value},
+            )
+        return None
+
+    def _launch_option_error(payload: dict[str, Any]):
+        """400 response for a malformed launch option shared by launch and warp, else None."""
+        version = payload.get("version", "stable")
+        if not isinstance(version, str) or not version:
+            return error_response(
+                code="launch_version_invalid",
+                error="version must be a non-empty string",
+                status_code=400,
+                details={"version": version},
+            )
+        # Checked here, not first in the launch worker, so a typo does not
+        # fetch the SDK before it fails.
+        for strategy_error in (
+            _strategy_error(payload, "display", LAUNCHABLE_DISPLAY_STRATEGIES, code="launch_display_invalid"),
+            _strategy_error(payload, "audio", AUDIO_STRATEGIES, code="launch_audio_invalid"),
+        ):
+            if strategy_error is not None:
+                return strategy_error
+        cleanup_on_stop = payload.get("cleanup_on_stop", True)
+        if not isinstance(cleanup_on_stop, bool):
+            return error_response(
+                code="launch_cleanup_on_stop_invalid",
+                error="cleanup_on_stop must be a boolean",
+                status_code=400,
+                details={"cleanup_on_stop": cleanup_on_stop},
+            )
+        timeout = payload.get("timeout")
+        if timeout is not None and not _finite_number(timeout):
+            return error_response(
+                code="launch_timeout_invalid",
+                error="timeout must be a number of seconds that fits in a float",
+                status_code=400,
+                details={"timeout": timeout},
+            )
+        return _isolation_option_error(payload)
+
+    def _launch_timeout(timeout: Any) -> float | None:
+        # As for renforge_launch: zero or less means the launcher's default.
+        return float(timeout) if timeout is not None and timeout > 0 else None
+
     async def warp(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
@@ -729,9 +819,9 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"target": target},
             )
-        isolation_error = _isolation_option_error(payload)
-        if isolation_error is not None:
-            return isolation_error
+        option_error = _launch_option_error(payload)
+        if option_error is not None:
+            return option_error
         resolved = resolve_warp_target(str(runtime.root), target)
         if not resolved.get("ok"):
             error = str(resolved.get("error", "invalid warp target"))
@@ -743,15 +833,15 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             )
         result = await asyncio.to_thread(
             _start_live_launch,
-            version=str(payload.get("version") or "stable"),
+            version=payload.get("version", "stable"),
             warp=str(resolved["target"]),
             editor=True,
-            display=str(payload.get("display") or "auto"),
-            audio=str(payload.get("audio") or "auto"),
+            display=payload.get("display", "auto"),
+            audio=payload.get("audio", "auto"),
             savedir=payload.get("savedir"),
             persistent=payload.get("persistent"),
-            cleanup_on_stop=bool(payload.get("cleanup_on_stop", True)),
-            timeout=payload.get("timeout"),
+            cleanup_on_stop=payload.get("cleanup_on_stop", True),
+            timeout=_launch_timeout(payload.get("timeout")),
             home=payload.get("home"),
             preferences=payload.get("preferences"),
         )
@@ -774,6 +864,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"action": action},
             )
+        if action not in CONTROL_ACTIONS:
+            return error_response(
+                code="live_action_invalid",
+                error=f"action must be one of: {', '.join(CONTROL_ACTIONS)}",
+                status_code=400,
+                details={"action": action},
+            )
         return JSONResponse(live.control(str(runtime.root), action))
 
     async def launch(request: Request):
@@ -792,13 +889,6 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         cleanup_on_stop = payload.get("cleanup_on_stop", True)
         timeout = payload.get("timeout")
         language = payload.get("language")
-        if not isinstance(version, str) or not version:
-            return error_response(
-                code="launch_version_invalid",
-                error="version must be a non-empty string",
-                status_code=400,
-                details={"version": version},
-            )
         if warp is not None and not isinstance(warp, str):
             return error_response(
                 code="live_warp_invalid",
@@ -806,6 +896,8 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"warp": warp},
             )
+        # An empty warp is no warp; any other warp restarts the running game.
+        warp = warp or None
         if not isinstance(editor, bool):
             return error_response(
                 code="launch_editor_invalid",
@@ -813,37 +905,9 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"editor": editor},
             )
-        if not isinstance(display, str) or not display:
-            return error_response(
-                code="launch_display_invalid",
-                error="display must be a non-empty string",
-                status_code=400,
-                details={"display": display},
-            )
-        if not isinstance(audio, str) or not audio:
-            return error_response(
-                code="launch_audio_invalid",
-                error="audio must be a non-empty string",
-                status_code=400,
-                details={"audio": audio},
-            )
-        isolation_error = _isolation_option_error(payload)
-        if isolation_error is not None:
-            return isolation_error
-        if not isinstance(cleanup_on_stop, bool):
-            return error_response(
-                code="launch_cleanup_on_stop_invalid",
-                error="cleanup_on_stop must be a boolean",
-                status_code=400,
-                details={"cleanup_on_stop": cleanup_on_stop},
-            )
-        if timeout is not None and not isinstance(timeout, (int, float)):
-            return error_response(
-                code="launch_timeout_invalid",
-                error="timeout must be a number",
-                status_code=400,
-                details={"timeout": timeout},
-            )
+        option_error = _launch_option_error(payload)
+        if option_error is not None:
+            return option_error
         if language is not None:
             try:
                 language = normalize_language(language)
@@ -864,7 +928,7 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             savedir=savedir,
             persistent=persistent,
             cleanup_on_stop=cleanup_on_stop,
-            timeout=float(timeout) if timeout is not None else None,
+            timeout=_launch_timeout(timeout),
             home=home,
             preferences=preferences,
             language=language,
@@ -903,39 +967,67 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         if not await _check_token(request):
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
-        return JSONResponse(
-            live.select_choice(
-                str(runtime.root),
-                text=payload.get("text"),
-                index=payload.get("index"),
+        text = payload.get("text")
+        index = payload.get("index")
+        index_ok = index is None or (isinstance(index, int) and not isinstance(index, bool) and index >= 0)
+        # A blank text would match every choice. Beside a usable index (the
+        # dashboard sends both, and a caption can be blank) it is dropped and
+        # the index selects; alone it is refused.
+        if index_ok and index is not None and isinstance(text, str) and not text.strip():
+            text = None
+        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
+        if not text_ok or not index_ok or (text is None and index is None):
+            return error_response(
+                code="select_choice_invalid",
+                error="pass a non-empty text or a non-negative integer index",
+                status_code=400,
+                details={"text": text, "index": index},
             )
-        )
+        return JSONResponse(live.select_choice(str(runtime.root), text=text, index=index))
 
     async def eval_route(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
-        return JSONResponse(live.eval_expr(str(runtime.root), str(payload.get("expr", ""))))
+        expr = payload.get("expr")
+        if not isinstance(expr, str) or not expr.strip():
+            return error_response(
+                code="eval_expr_invalid",
+                error="expr must be a non-empty string",
+                status_code=400,
+                details={"expr": expr},
+            )
+        return JSONResponse(live.eval_expr(str(runtime.root), expr))
 
     async def set_var(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
-        return JSONResponse(
-            live.set_var(
-                str(runtime.root),
-                str(payload.get("name", "")),
-                payload.get("value"),
+        name = payload.get("name")
+        if not live.is_variable_name(name):
+            return error_response(
+                code="set_var_name_invalid",
+                error="name must be a Python identifier that is not a keyword",
+                status_code=400,
+                details={"name": name},
             )
-        )
+        return JSONResponse(live.set_var(str(runtime.root), name, payload.get("value")))
 
     async def screenshot(request: Request):
         if not await _check_token(request):
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
+        width = payload.get("width", 0)
+        height = payload.get("height", 0)
+        for field, value in (("width", width), ("height", height)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return error_response(
+                    code="screenshot_size_invalid",
+                    error=f"{field} must be a non-negative integer",
+                    status_code=400,
+                    details={field: value},
+                )
         try:
-            width = int(payload.get("width", 0) or 0)
-            height = int(payload.get("height", 0) or 0)
             png = live.screenshot_png(str(runtime.root), width=width, height=height)
         except Exception:
             return error_response(

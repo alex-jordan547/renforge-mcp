@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from .util.files import game_scan_root, link_refused, read_project_text, walk_project
+
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NAMED_TARGET_CALLS = (
@@ -140,13 +142,25 @@ def find_references(
     root = Path(project_path).expanduser().resolve()
     game = root / "game"
     occurrences: list[dict[str, Any]] = []
-    if game.is_dir():
-        for path in sorted(game.rglob("*.rpy")):
+    # A game/ link that leads out of the project, or to RenForge's state, would search another tree.
+    game_real = game_scan_root(game, root)
+    if game.is_dir() and game_real is not None:
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game, game_real) for name in names)
+        for path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             relative = path.relative_to(root).as_posix()
             if file_glob and not fnmatch(relative, file_glob):
                 continue
             triple_quote: str | None = None
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            try:
+                # Refuses a link that leads out of game/ or to a non-script: its lines would be returned.
+                lines = read_project_text(path, game_real, errors="replace").splitlines()
+            except OSError:
+                # A link the rule refuses is left out; any other unreadable
+                # script, or one that cannot be inspected, fails the search,
+                # which would otherwise miss its uses.
+                if link_refused(path, game_real):
+                    continue
+                raise
             for line_number, line in enumerate(lines, start=1):
                 code, semantic_code, triple_quote = _mask_non_code(line, triple_quote)
                 definition_column = _definition_column(code, symbol)

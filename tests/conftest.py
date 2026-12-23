@@ -19,3 +19,11 @@ def _isolate_runtime_state(
     monkeypatch.setenv(
         "RENFORGE_COORDINATION_DIR", str(tmp_path / "renforge-coordination")
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An exported RENFORGE_POLICY or allowlist must not deny or allow what a
+    # test expects; policy tests set their own.
+    for name in ("RENFORGE_POLICY", "RENFORGE_POLICY_ALLOW", "RENFORGE_POLICY_ALLOW_RISK"):
+        monkeypatch.delenv(name, raising=False)
