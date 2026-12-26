@@ -106,6 +106,28 @@ def test_run_scenario_lists_receipts_in_step_order(monkeypatch, tmp_path):
     ]
 
 
+def test_run_scenario_malformed_step_keeps_earlier_receipts(monkeypatch, tmp_path):
+    """A step that is not an object stops the run, but what ran before still wrote."""
+    monkeypatch.setattr(live, "screenshot_png", lambda path: b"\x89PNG\r\n")
+
+    result = live.run_scenario(str(tmp_path), steps=[{"capture": "before"}, "oops"])
+
+    assert result["ok"] is False and result["error"] == "each step must be an object"
+    assert result["files_touched"] == [".renforge/captures/before.png"]
+
+
+def test_run_scenario_omits_receipts_when_a_save_cannot_name_its_files(monkeypatch, tmp_path):
+    """A save that omits its receipt makes the scenario's list incomplete, so it is omitted too."""
+    monkeypatch.setattr(live, "saves", lambda path, action, **kwargs: {"ok": True, "slot": kwargs.get("slot")})
+    monkeypatch.setattr(live, "screenshot_png", lambda path: b"\x89PNG\r\n")
+
+    result = live.run_scenario(str(tmp_path), steps=[{"capture": "before"}, {"save": "1-1"}])
+    assert result["ok"] is True and "files_touched" not in result
+
+    stopped = live.run_scenario(str(tmp_path), steps=[{"save": "1-1"}, "oops"])
+    assert stopped["ok"] is False and "files_touched" not in stopped
+
+
 def test_run_scenario_capture_rejects_parent_traversal(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "screenshot_png", lambda path: b"png")
 
