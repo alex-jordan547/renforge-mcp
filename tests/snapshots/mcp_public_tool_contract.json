@@ -3979,13 +3979,14 @@
             }
           ],
           "default": null,
-          "description": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
+          "description": "Optional checks. Only the `lint` check is supported; any other check name is rejected.",
           "items": {
             "enum": [
               "lint"
             ],
             "type": "string"
-          }
+          },
+          "minItems": 1
         },
         "keep_shadow": {
           "default": false,
@@ -4013,7 +4014,7 @@
         },
         "timeout": {
           "default": 0,
-          "description": "Lint timeout in seconds. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by default); explicit values are clamped to 1-600.",
+          "description": "Lint timeout in seconds, from 0-600. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by default); a value below 1 second is raised to 1.",
           "maximum": 600,
           "minimum": 0,
           "type": "number"

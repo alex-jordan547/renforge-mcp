@@ -678,13 +678,14 @@ Editor commit and undo gates refuse a shadow with skipped source directories
 (`SHADOW_SOURCE_INCOMPLETE`); a source-free linked asset directory stays
 eligible because its placeholders let lint validate references.
 
-`checks` currently accepts only `["lint"]`. `version` selects the Ren'Py SDK:
+`lint` is currently the only check. `version` selects the Ren'Py SDK:
 `stable` (default, honoring `RENPY_SDK_STABLE_VERSION`) or an explicit version
 such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
 derives
 `min(180, max(1, attestation_timeout*3))` (90 seconds with the default 30-second
-attestation budget); explicit values are clamped to 1-600 seconds. Lint runs
-with `--error-code`, so reported lint errors produce a non-zero return code.
+attestation budget). The tool accepts 0-600 seconds, and an explicit value
+below 1 second is raised to 1. `checks` is omitted, `null`, or a non-empty
+list of `"lint"` (a repeated entry lints once). Lint runs with `--error-code`, so reported lint errors produce a non-zero return code.
 `ok` is false for a timeout. `renforge_validate` also reports `ok=false` for a
 truncated transcript, because it always uses `--error-code` and a report it
 cannot show is not a verdict it can return. Reported lint errors fail the tool.

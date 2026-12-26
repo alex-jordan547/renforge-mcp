@@ -688,3 +688,28 @@ def test_home_text_names_the_home_an_omitted_home_resolves_to(monkeypatch, tmp_p
     home_text = tool_definitions._ISOLATION_PARAMETERS["home"]
     assert "otherwise the host HOME" not in home_text
     assert "`RENFORGE_ISOLATION`" in home_text
+
+
+def test_validate_schema_admits_only_the_documented_checks_and_timeouts() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+
+    tools = asyncio.run(create_app().list_tools())
+    schema = next(tool.parameters for tool in tools if tool.name == "renforge_validate")
+    validator = Draft202012Validator(schema)
+
+    def valid(**arguments) -> bool:
+        return validator.is_valid({"project_path": "/tmp/game", **arguments})
+
+    # checks: omitted, null, or a non-empty list of "lint". The runtime lints
+    # once for a repeated entry and refuses an empty list, and so does the schema.
+    assert valid() and valid(checks=None) and valid(checks=["lint"])
+    assert valid(checks=["lint", "lint"])
+    assert not valid(checks=[]) and not valid(checks=["LINT"])
+    # timeout: the schema's range is the accepted range; the text must not
+    # promise to clamp values the schema refuses.
+    assert valid(timeout=0) and valid(timeout=600)
+    assert not valid(timeout=601) and not valid(timeout=-1)
+    text = schema["properties"]["timeout"]["description"]
+    assert "0-600" in text and "clamp" not in text.lower()

@@ -269,19 +269,21 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "Ren'Py SDK version selector: `stable` (default) or an explicit version such as `8.5.3`. "
                 "`stable` honors `RENPY_SDK_STABLE_VERSION`. The project tree is never searched for an SDK."
             ),
-            "checks": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
+            "checks": "Optional checks. Only the `lint` check is supported; any other check name is rejected.",
             "staged": (
                 "Optional overlay map from a project-relative (`game/script.rpy`) or game-relative (`script.rpy`) "
                 "path to UTF-8 text. Staged bytes live only in the temporary shadow and count against shadow quotas."
             ),
             "keep_shadow": "Keep the temporary shadow after validation and return `shadow_path`; cleanup then belongs to the caller.",
             "timeout": (
-                "Lint timeout in seconds. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by "
-                "default); explicit values are clamped to 1-600."
+                "Lint timeout in seconds, from 0-600. `0` derives `min(180, max(1, attestation_timeout*3))` "
+                "(90 seconds by default); a value below 1 second is raised to 1."
             ),
         },
         parameter_schemas={
-            "checks": {"items": _enum("lint")},
+            # Applies to the array branch only: omitted and null stay valid. A
+            # repeated "lint" is admitted because the runtime lints once for it.
+            "checks": {"items": _enum("lint"), "minItems": 1},
             "staged": {"type": "object", "additionalProperties": {"type": "string"}},
             "timeout": _limits(0, 600),
         },
