@@ -709,6 +709,7 @@ def test_validate_schema_admits_only_the_documented_checks_and_timeouts() -> Non
     assert not valid(checks=[]) and not valid(checks=["LINT"])
     # timeout: the schema's range is the accepted range; the text must not
     # promise to clamp values the schema refuses.
-    assert valid(timeout=0) and valid(timeout=600) and not valid(timeout=601)
+    assert valid(timeout=0) and valid(timeout=600)
+    assert not valid(timeout=601) and not valid(timeout=-1)
     text = schema["properties"]["timeout"]["description"]
-    assert "0-600" in text and "clamped to 1-600" not in text
+    assert "0-600" in text and "clamp" not in text.lower()
