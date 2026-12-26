@@ -119,6 +119,12 @@ def build_wrappers(context):
         if cancel_event is not None and cancel_event.is_set():
             return live.cancelled_launch_result(phase="detecting_environment")
 
+        # The dashboard is another process with its own environment: send a
+        # deadline only when this server has one to impose (the call's, or a
+        # valid RENFORGE_STARTUP_TIMEOUT here); otherwise it uses its own default.
+        from ..bridge.launcher import configured_startup_timeout
+
+        startup_timeout = timeout if timeout is not None else configured_startup_timeout()
         # None = no matching dashboard. Any dict (including failure) is final:
         # never fall back to a local launch after a contacted dashboard errors.
         delegated = launch_via_dashboard(
@@ -131,7 +137,7 @@ def build_wrappers(context):
             savedir=effective_savedir,
             persistent=effective_persistent,
             cleanup_on_stop=bool(effective_cleanup),
-            timeout=timeout,
+            timeout=startup_timeout,
             home=effective_home,
             preferences=effective_preferences,
             language=language,
@@ -269,7 +275,7 @@ def build_wrappers(context):
         server-wide) to isolate saves, persistent data, preferences, and HOME in
         a disposable session folder. The ready payload includes ``session_id``
         and an ``isolation`` object. timeout controls the background startup
-        deadline, not the MCP call.
+        deadline, not the MCP call; 0 uses RENFORGE_STARTUP_TIMEOUT, else 180 s.
         ``language`` sets ``RENPY_LANGUAGE`` for a fresh game process. Ren'Py
         persists it as ``preferences.language``, so this overrides the stored
         preference, not just one session; for verification use

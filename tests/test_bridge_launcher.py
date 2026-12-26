@@ -162,6 +162,8 @@ def _write_bridge_info(
 @pytest.mark.parametrize("warp", [None, "game/script.rpy:123"])
 def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp: str | None) -> None:
     monkeypatch.setenv("DISPLAY", ":0")
+    # The default editor is under test; a developer's own RENPY_EDIT_PY would be kept and run here.
+    monkeypatch.delenv("RENPY_EDIT_PY", raising=False)
     project, sdk, project_root = _make_project(tmp_path)
     captured: dict[str, object] = {}
 
@@ -191,6 +193,13 @@ def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp
     assert len(env["RENFORGE_BRIDGE_TOKEN"]) == 64
     assert all(ch in "0123456789abcdef" for ch in env["RENFORGE_BRIDGE_TOKEN"])
     assert env["RENFORGE_BRIDGE_PROJECT_ROOT"] == str(project_root.resolve())
+    # A crash never opens traceback.txt in the user's editor.
+    editor_scope: dict = {}
+    exec(Path(env["RENPY_EDIT_PY"]).read_text(encoding="utf-8"), editor_scope)
+    editor = editor_scope["Editor"]()
+    editor.begin(new_window=True)
+    editor.open("traceback.txt", 1)
+    editor.end()
     starting = project_root / ".renforge" / "control" / "bridge.json"
     # reserved before spawn; fake popen overwrote it to ready for the ping path
     assert starting.exists()
@@ -2447,3 +2456,72 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert excinfo.value.code == "BRIDGE_TOKEN_INVALID"
     assert created and created[0] is not None
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
+
+
+def test_startup_timeout_defaults_and_reads_the_environment(monkeypatch):
+    from renforge.bridge import launcher
+
+    monkeypatch.delenv(launcher.STARTUP_TIMEOUT_ENV, raising=False)
+    assert launcher.default_startup_timeout() == 180.0
+    monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, "420")
+    assert launcher.default_startup_timeout() == 420.0
+    monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, " 1.5e2 ")
+    assert launcher.default_startup_timeout() == 150.0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["soon", "0", "-5", "inf", "nan", "+inf", "1e400", "1_000", "\u0661\u0662\u0660", "5m", "0x10", "", "  "],
+)
+def test_an_invalid_startup_timeout_is_ignored(monkeypatch, bad: str) -> None:
+    from renforge.bridge import launcher
+
+    monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, bad)
+    assert launcher.configured_startup_timeout() is None
+    assert launcher.default_startup_timeout() == 180.0
+
+
+@pytest.mark.parametrize("user_editor", [None, "/my/editor.edit.py"])
+def test_a_renpy_edit_py_the_user_set_is_kept(monkeypatch, tmp_path: Path, user_editor: str | None) -> None:
+    from renforge.bridge import launcher as launcher_module
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    if user_editor is None:
+        monkeypatch.delenv("RENPY_EDIT_PY", raising=False)
+    else:
+        monkeypatch.setenv("RENPY_EDIT_PY", user_editor)
+    project, sdk, project_root = _make_project(tmp_path)
+    captured: dict[str, dict] = {}
+
+    def fake_popen(*_args, **kwargs):
+        captured["env"] = kwargs["env"]
+        _write_bridge_info(project_root, kwargs["env"])
+        return _FakeProcess()
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
+    session = launch_with_bridge(sdk, project)
+    # Unset: the no-op editor is supplied; set: the user's own is untouched.
+    expected = user_editor or str(Path(launcher_module.__file__).with_name("no_editor.py"))
+    assert captured["env"]["RENPY_EDIT_PY"] == expected
+    session.close(timeout=0.1)
+
+
+def test_a_launch_without_a_timeout_uses_the_configured_deadline(monkeypatch, tmp_path: Path) -> None:
+    from renforge.bridge import launcher
+
+    monkeypatch.setenv(launcher.STARTUP_TIMEOUT_ENV, "7")
+    seen: dict[str, float] = {}
+
+    def fake_after_lock(_sdk, _project, *, startup_timeout, **_kwargs):
+        seen["timeout"] = startup_timeout
+        raise LaunchError("BRIDGE_CONNECTION_TIMEOUT", "stop here", phase="waiting_for_bridge")
+
+    monkeypatch.setattr(launcher, "_launch_after_project_lock", fake_after_lock)
+    project, sdk, _root = _make_project(tmp_path)
+    with pytest.raises(LaunchError):
+        launch_with_bridge(sdk, project)
+    assert seen["timeout"] == 7.0
+    with pytest.raises(LaunchError):
+        launch_with_bridge(sdk, project, startup_timeout=2.5)
+    assert seen["timeout"] == 2.5

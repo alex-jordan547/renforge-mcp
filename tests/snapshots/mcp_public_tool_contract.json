@@ -1481,7 +1481,7 @@
         },
         "timeout": {
           "default": 0,
-          "description": "Ren'Py background startup deadline in seconds (0 uses the launcher default). This does not control the MCP response wait; poll `renforge_launch_status` after a `starting` result.",
+          "description": "Ren'Py background startup deadline in seconds (0 uses the server's RENFORGE_STARTUP_TIMEOUT, default 180). This does not control the MCP response wait; poll `renforge_launch_status` after a `starting` result.",
           "minimum": 0,
           "type": "number"
         },

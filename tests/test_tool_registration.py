@@ -700,3 +700,29 @@ def test_validate_wrapper_returns_editor_error_measurements(monkeypatch, tmp_pat
     assert unsupported["ok"] is False
     assert isinstance(unsupported["error"], str)
     assert unsupported["code"] == "VALIDATE_CHECKS_UNSUPPORTED"
+
+
+def test_a_delegated_launch_sends_a_deadline_only_when_this_server_has_one(tmp_path, monkeypatch) -> None:
+    """The dashboard reads its own environment: send a deadline only if the call or this server's variable sets one."""
+    from renforge import dashboard_client
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    sent: list[float | None] = []
+
+    def fake_launch(*_args, **kwargs):
+        sent.append(kwargs.get("timeout"))
+        return {"ok": True, "ready": True, "already_running": False, "via": "dashboard"}
+
+    monkeypatch.setattr(dashboard_client, "launch_game", fake_launch)
+    launch = build_tool_wrappers(_MetadataToolRegistry())["renforge_launch"]
+
+    monkeypatch.delenv("RENFORGE_STARTUP_TIMEOUT", raising=False)
+    assert launch(str(project))["ok"] is True
+    monkeypatch.setenv("RENFORGE_STARTUP_TIMEOUT", "300")
+    assert launch(str(project))["ok"] is True
+    assert launch(str(project), timeout=45)["ok"] is True
+    monkeypatch.setenv("RENFORGE_STARTUP_TIMEOUT", "5m")
+    assert launch(str(project))["ok"] is True
+    assert sent == [None, 300.0, 45.0, None]

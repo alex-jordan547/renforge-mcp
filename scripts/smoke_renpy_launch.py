@@ -23,7 +23,7 @@ def demo_project_path() -> Path:
     return _REPO_ROOT / "examples" / "demo_game"
 
 
-def smoke_test_launch(demo_path: Path, sdk_version: str, timeout: int) -> bool:
+def smoke_test_launch(demo_path: Path, sdk_version: str, timeout: float | None) -> bool:
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
     from renforge.sdk import get_or_install_sdk
@@ -34,7 +34,8 @@ def smoke_test_launch(demo_path: Path, sdk_version: str, timeout: int) -> bool:
     sdk = get_or_install_sdk(sdk_version, project_root=demo_path)
     project = RenpyProject(demo_path)
 
-    print(f"[Smoke] Launching game with bridge (timeout: {timeout}s)...")
+    shown = "the configured default" if timeout is None else f"{timeout}s"
+    print(f"[Smoke] Launching game with bridge (timeout: {shown})...")
     with launch_with_bridge(
         sdk,
         project,
@@ -68,8 +69,8 @@ def main(argv: list[str] | None = None) -> int:
         "timeout",
         nargs="?",
         type=int,
-        default=90,
-        help="Bridge startup timeout in seconds (default: 90)",
+        default=None,
+        help="Bridge startup timeout in seconds (default: RENFORGE_STARTUP_TIMEOUT, else 180)",
     )
     parser.add_argument(
         "--demo",

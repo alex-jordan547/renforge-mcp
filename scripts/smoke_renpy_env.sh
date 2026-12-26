@@ -24,7 +24,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=lib/display.sh
 . "$SCRIPT_DIR/lib/display.sh"
 
-LAUNCH_TIMEOUT=90
+LAUNCH_TIMEOUT=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
             echo "Smoke test for RenForge cloud environment."
             echo ""
             echo "Options:"
-            echo "  --timeout SECONDS   Timeout for Ren'Py launch test (default: 90)"
+            echo "  --timeout SECONDS   Timeout for Ren'Py launch test (default: RENFORGE_STARTUP_TIMEOUT, else 180)"
             echo "  -h, --help         Show this help message"
             exit 0
             ;;
@@ -92,7 +92,7 @@ log_success "Ren'Py SDK $RENPY_VERSION: $SDK_CHECK"
 
 log_info "Running Ren'Py launch smoke test..."
 log_info "This will launch the demo game and verify the bridge can connect"
-log_info "Timeout: ${LAUNCH_TIMEOUT}s"
+log_info "Timeout: ${LAUNCH_TIMEOUT:-the configured default}${LAUNCH_TIMEOUT:+s}"
 
 SMOKE_TEST_SCRIPT="${PROJECT_ROOT}/scripts/smoke_renpy_launch.py"
 if [ ! -f "$SMOKE_TEST_SCRIPT" ]; then
@@ -100,7 +100,7 @@ if [ ! -f "$SMOKE_TEST_SCRIPT" ]; then
     exit 2
 fi
 
-if python3 "$SMOKE_TEST_SCRIPT" "$LAUNCH_TIMEOUT"; then
+if python3 "$SMOKE_TEST_SCRIPT" ${LAUNCH_TIMEOUT:+"$LAUNCH_TIMEOUT"}; then
     log_success "Ren'Py launch smoke test passed"
 else
     log_error "Ren'Py launch smoke test failed"

@@ -7,10 +7,24 @@ versioning.
 
 ### Added
 
+- `RENFORGE_STARTUP_TIMEOUT` sets the server-wide startup deadline in seconds.
+
 ### Changed
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- The default startup deadline is 180 seconds, up from 90, for every launch
+  path (MCP tools, autopilot, the Python launcher, the dashboard); the first
+  run of a large game can spend over a minute building caches. A game that
+  crashes during startup stays on Ren'Py's error screen, so such a launch now
+  waits 180 seconds before `BRIDGE_CONNECTION_TIMEOUT`; the game's report is
+  `traceback.txt` / `errors.txt` in the project folder.
+- Launched games get an editor that opens nothing, so a crash no longer opens
+  `traceback.txt` in a window on the user's desktop. This also silences the
+  error screen's Open, Shift+E, the developer file list and `EditFile`; set
+  `RENPY_EDIT_PY` in the environment of the process that starts the game to
+  get them back (the dashboard's, when the dashboard is running; a value
+  already set is kept).
 
 ### Fixed
 
