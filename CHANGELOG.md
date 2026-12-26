@@ -22,7 +22,8 @@ versioning.
 - Launched games get an editor that opens nothing, so a crash no longer opens
   `traceback.txt` in a window on the user's desktop. This also silences the
   error screen's Open, Shift+E, the developer file list and `EditFile`; set
-  `RENPY_EDIT_PY` in the server's environment to get them back (a value
+  `RENPY_EDIT_PY` in the environment of the process that starts the game to
+  get them back (the dashboard's, when the dashboard is running; a value
   already set is kept).
 
 ### Fixed

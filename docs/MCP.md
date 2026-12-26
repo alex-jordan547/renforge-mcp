@@ -169,8 +169,10 @@ Launched games get an editor (`RENPY_EDIT_PY`) that opens nothing, so a crash
 does not open `traceback.txt` in a window on the user's desktop. That silences
 every Ren'Py editor entry point in the game: the error screen's "Open", Shift+E
 (on the error screen and in developer mode), the developer file list and the
-`EditFile` action. Set `RENPY_EDIT_PY` in the server's environment to get them
-back; a value already set is kept.
+`EditFile` action. To get them back, set `RENPY_EDIT_PY` in the environment of
+the process that starts the game: the MCP server, or the dashboard when the
+dashboard is running, since an MCP server hands its launches to it and does
+not pass on its own `RENPY_EDIT_PY`. A value already set is kept.
 
 ## Save isolation
 
