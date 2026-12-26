@@ -307,9 +307,9 @@ def test_validate_with_staged_source_needs_authorize_like_eval(monkeypatch, tmp_
     from renforge.tools import validate
 
     monkeypatch.setenv("RENFORGE_POLICY", "enforce")
-    calls: list[object] = []
+    calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(validate, "validate_project",
-                        lambda project_path, **kwargs: calls.append(kwargs.get("staged")) or {"ok": True})
+                        lambda project_path, **kwargs: calls.append((project_path, kwargs)) or {"ok": True})
 
     async def _call(**payload):
         async with Client(create_app()) as client:
@@ -328,7 +328,13 @@ def test_validate_with_staged_source_needs_authorize_like_eval(monkeypatch, tmp_
     assert asyncio.run(_call(staged=staged, authorize=True)) == {"ok": True}
     # Without staged source, lint runs only the project's own code, as a launch does.
     assert asyncio.run(_call()) == {"ok": True}
-    assert calls == [staged, None]
+    # Every argument reaches validate_project as given, and authorize, which is
+    # for the policy, does not.
+    defaults = {"version": "stable", "checks": None, "keep_shadow": False, "timeout": 0}
+    assert calls == [
+        (str(tmp_path), {**defaults, "staged": staged}),
+        (str(tmp_path), {**defaults, "staged": None}),
+    ]
     assert classify("renforge_validate", {"staged": []}) == ("renforge_validate", RISK_OBSERVATIONAL)
 
 
@@ -352,9 +358,9 @@ def test_wait_until_expression_needs_authorize_through_the_tool(monkeypatch, tmp
     from renforge.tools import live
 
     monkeypatch.setenv("RENFORGE_POLICY", "enforce")
-    calls: list[dict] = []
+    calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(live, "wait_until",
-                        lambda project_path, **kwargs: calls.append(kwargs) or {"ok": True})
+                        lambda project_path, **kwargs: calls.append((project_path, kwargs)) or {"ok": True})
 
     async def _call(**payload):
         async with Client(create_app()) as client:
@@ -369,4 +375,11 @@ def test_wait_until_expression_needs_authorize_through_the_tool(monkeypatch, tmp
     assert denied["policy"]["operation"] == "renforge_wait_until.expr"
     assert asyncio.run(_call(expr="True", authorize=True)) == {"ok": True}
     assert asyncio.run(_call(screen="say")) == {"ok": True}
-    assert len(calls) == 2 and all("authorize" not in call for call in calls)
+    # Every argument reaches live.wait_until as given, and authorize does not.
+    defaults = {"label": None, "screen": None, "expr": None, "timeout": 30.0, "interval": 0.5,
+                "state_profile": "interaction", "include": None, "max_depth": 3, "max_items": 50,
+                "max_output_bytes": 8192}
+    assert calls == [
+        (str(tmp_path), {**defaults, "expr": "True"}),
+        (str(tmp_path), {**defaults, "screen": "say"}),
+    ]
