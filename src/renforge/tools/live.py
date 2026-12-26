@@ -2634,7 +2634,11 @@ def run_scenario(
     started = time.monotonic()
     deadline = started + float(timeout)
     results: list[dict[str, Any]] = []
-    capture_paths: list[str] = []
+    # Write receipts in step order; a save step's receipt is already formatted.
+    receipts: list[str] = []
+    # False once a save step could not name what it wrote: the report then
+    # omits files_touched, since a partial list would read as complete.
+    receipts_complete = True
     last_action: str | None = None
     overall_ok = True
 
@@ -2657,7 +2661,12 @@ def run_scenario(
 
     for index, step in enumerate(steps):
         if not isinstance(step, dict):
-            return {"ok": False, "error": "each step must be an object", "steps": results}
+            # Earlier steps may have written captures or saves already.
+            stopped: dict[str, Any] = {"ok": False, "error": "each step must be an object"}
+            if receipts_complete:
+                stopped["files_touched"] = list(dict.fromkeys(receipts))
+            stopped["steps"] = results
+            return stopped
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             overall_ok = False
@@ -2816,7 +2825,7 @@ def run_scenario(
                 _, path = write_project_capture(project_path, label, png)
                 step_result["status"] = "passed"
                 step_result["path"] = str(path)
-                capture_paths.append(str(path))
+                receipts.append(_project_relative_path(project_path, path))
                 last_action = "capture"
             elif action == "save":
                 slot = payload if isinstance(payload, str) else (payload or {}).get("slot")
@@ -2825,6 +2834,10 @@ def run_scenario(
                 reply = saves(project_path, "save", slot=str(slot))
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error") or "save failed")
+                if "files_touched" in reply:
+                    receipts.extend(reply["files_touched"] or [])
+                else:
+                    receipts_complete = False
                 step_result["status"] = "passed"
                 last_action = "save(%s)" % slot
             elif action == "load":
@@ -2875,7 +2888,7 @@ def run_scenario(
                 step_result["diagnostics"] = diagnostics
                 screenshot = diagnostics.get("screenshot")
                 if isinstance(screenshot, str) and screenshot:
-                    capture_paths.append(screenshot)
+                    receipts.append(_project_relative_path(project_path, screenshot))
             results.append(
                 {
                     **step_result,
@@ -2898,11 +2911,11 @@ def run_scenario(
         "passed": passed,
         "failed": failed,
         "duration_ms": duration_ms,
-        "files_touched": [
-            _project_relative_path(project_path, path) for path in capture_paths
-        ],
+        "files_touched": list(dict.fromkeys(receipts)),
         "steps": results,
     }
+    if not receipts_complete:
+        del report["files_touched"]
     if not report["ok"]:
         for item in results:
             if item.get("status") == "failed":
