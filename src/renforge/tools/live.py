@@ -1477,12 +1477,19 @@ def _save_slot_with_receipt(
         savedir = reply.get("savedir")
         if not isinstance(savedir, str) or not savedir:
             savedir = _known_savedir(project_path)
-        if savedir and not Path(savedir).expanduser().is_absolute():
+        if not savedir:
+            # The save wrote files in a folder that nobody reported.
+            del reply["files_touched"]
+        elif not Path(savedir).is_absolute():
             # Ren'Py documents ``config.savedir`` as a full path. A relative
             # one is relative to the game's working directory, which the
-            # server does not know, so no receipt names a folder for it.
+            # server does not know, and a ``~`` path is left as reported too,
+            # since the server cannot tell whether the game expanded it. The
+            # save wrote files that no receipt can name, so the key is
+            # omitted: an empty list would claim that nothing was written.
             reply["savedir"] = savedir
-        elif savedir:
+            del reply["files_touched"]
+        else:
             # The savedir is normally outside the project, so the receipt is
             # its absolute POSIX path; ``savedir`` names the same directory in
             # native form. Both come from one resolution of its links.

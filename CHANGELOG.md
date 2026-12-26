@@ -16,9 +16,11 @@ versioning.
   its `savedir` label now name where links lead (resolved), as other receipts
   already did, so both name the same directory. Launch and status replies
   still report the savedir as given, so on macOS they say `/var/...` where a
-  save reply says `/private/var/...`. A relative savedir from a game the
-  server did not launch is reported as given, with no receipt, since it is
-  relative to the game's own working directory.
+  save reply says `/private/var/...`. A relative or `~` savedir from a game
+  the server did not launch is reported as given, since it is relative to the
+  game's own working directory; that save, and one whose savedir nobody
+  reported, omits `files_touched`, because an empty list would say it wrote
+  nothing.
 
 ### Fixed
 

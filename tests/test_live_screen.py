@@ -38,14 +38,17 @@ def test_save_slot_relative_savedir_is_reported_without_a_receipt(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
 
-    class FakeClient:
-        def save_slot(self, slot, extra_info=""):
-            return {"ok": True, "slot": slot, "savedir": "saves"}
+    for reported in ("saves", "~/saves"):
+        class FakeClient:
+            def save_slot(self, slot, extra_info="", reported=reported):
+                return {"ok": True, "slot": slot, "savedir": reported}
 
-    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+        reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
 
-    assert reply["savedir"] == "saves"
-    assert reply["files_touched"] == []
+        # A ``~`` path is not expanded on the game's behalf. The save wrote
+        # files, so the receipt is omitted rather than empty ("wrote nothing").
+        assert reply["savedir"] == reported
+        assert "files_touched" not in reply
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
@@ -103,6 +106,19 @@ def test_save_slot_receipt_inside_the_project_is_project_relative(tmp_path):
     reply = live._save_slot_with_receipt(str(tmp_path), "slot1", "", FakeClient())
 
     assert reply["files_touched"] == ["game/saves"]
+
+
+def test_save_slot_with_no_known_savedir_omits_the_receipt(tmp_path, monkeypatch):
+    # The save succeeded, so an empty list ("wrote nothing") would be wrong.
+    monkeypatch.setattr(live, "_known_savedir", lambda project_path: None)
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot}
+
+    reply = live._save_slot_with_receipt(str(tmp_path), "slot1", "", FakeClient())
+
+    assert "files_touched" not in reply
 
 
 def test_save_slot_failure_declares_no_writes(tmp_path):
