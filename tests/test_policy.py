@@ -298,3 +298,88 @@ def test_denied_open_world_scenario_steps_never_run(monkeypatch, tmp_path) -> No
     )
     assert allowed_payload == {"ok": True}
     assert len(calls) == 1
+
+
+def test_validate_with_staged_source_needs_authorize_like_eval(monkeypatch, tmp_path) -> None:
+    """Lint runs staged init code with the server's privileges, so enforce denies it unapproved."""
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    from fastmcp import Client
+    from renforge.tools import validate
+
+    monkeypatch.setenv("RENFORGE_POLICY", "enforce")
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(validate, "validate_project",
+                        lambda project_path, **kwargs: calls.append((project_path, kwargs)) or {"ok": True})
+
+    async def _call(**payload):
+        async with Client(create_app()) as client:
+            result = await client.call_tool(
+                "renforge_validate", {"project_path": str(tmp_path), **payload}, raise_on_error=False
+            )
+        return json.loads(next(block.text for block in result.content if block.type == "text"))
+
+    staged = {"game/zz.rpy": "init python:\n    import os\n"}
+    denied = asyncio.run(_call(staged=staged))
+    assert calls == []
+    assert denied["code"] == "POLICY_DENIED"
+    assert denied["policy"]["operation"] == "renforge_validate.staged"
+    assert denied["policy"]["risk"] == RISK_OPEN_WORLD
+
+    assert asyncio.run(_call(staged=staged, authorize=True)) == {"ok": True}
+    # Without staged source, lint runs only the project's own code, as a launch does.
+    assert asyncio.run(_call()) == {"ok": True}
+    # Every argument reaches validate_project as given, and authorize, which is
+    # for the policy, does not.
+    defaults = {"version": "stable", "checks": None, "keep_shadow": False, "timeout": 0}
+    assert calls == [
+        (str(tmp_path), {**defaults, "staged": staged}),
+        (str(tmp_path), {**defaults, "staged": None}),
+    ]
+    assert classify("renforge_validate", {"staged": []}) == ("renforge_validate", RISK_OBSERVATIONAL)
+
+
+def test_wait_until_expression_is_open_world_like_a_scenario_wait() -> None:
+    """Its expr runs Python in the game, so enforce mode asks for authorization."""
+    assert classify("renforge_wait_until", {"expr": "renpy.version"}) == (
+        "renforge_wait_until.expr", RISK_OPEN_WORLD)
+    assert classify("renforge_wait_until", {"label": "start", "expr": None}) == (
+        "renforge_wait_until", RISK_OBSERVATIONAL)
+    assert classify("renforge_wait_until", {"expr": "  "}) == ("renforge_wait_until", RISK_MALFORMED)
+    env = {"RENFORGE_POLICY": MODE_ENFORCE}
+    assert evaluate("renforge_wait_until", {"expr": "True"}, environ=env).decision == "deny"
+    assert evaluate("renforge_wait_until", {"expr": "True", "authorize": True}, environ=env).decision == "allow"
+    assert evaluate("renforge_wait_until", {"screen": "say"}, environ=env).decision == "allow"
+
+
+def test_wait_until_expression_needs_authorize_through_the_tool(monkeypatch, tmp_path) -> None:
+    """The policy gates the tool call, and authorize is for the policy: it is not forwarded."""
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    from fastmcp import Client
+    from renforge.tools import live
+
+    monkeypatch.setenv("RENFORGE_POLICY", "enforce")
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(live, "wait_until",
+                        lambda project_path, **kwargs: calls.append((project_path, kwargs)) or {"ok": True})
+
+    async def _call(**payload):
+        async with Client(create_app()) as client:
+            result = await client.call_tool(
+                "renforge_wait_until", {"project_path": str(tmp_path), **payload}, raise_on_error=False
+            )
+        return json.loads(next(block.text for block in result.content if block.type == "text"))
+
+    denied = asyncio.run(_call(expr="True"))
+    assert calls == []
+    assert denied["code"] == "POLICY_DENIED"
+    assert denied["policy"]["operation"] == "renforge_wait_until.expr"
+    assert asyncio.run(_call(expr="True", authorize=True)) == {"ok": True}
+    assert asyncio.run(_call(screen="say")) == {"ok": True}
+    # Every argument reaches live.wait_until as given, and authorize does not.
+    defaults = {"label": None, "screen": None, "expr": None, "timeout": 30.0, "interval": 0.5,
+                "state_profile": "interaction", "include": None, "max_depth": 3, "max_items": 50,
+                "max_output_bytes": 8192}
+    assert calls == [
+        (str(tmp_path), {**defaults, "expr": "True"}),
+        (str(tmp_path), {**defaults, "screen": "say"}),
+    ]

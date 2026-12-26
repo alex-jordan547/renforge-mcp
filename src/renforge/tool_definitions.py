@@ -255,7 +255,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "the Ren'Py SDK; it uses the requested `version` (or `stable`), and never a launcher found inside the "
             "project being validated. The result reports `sdk_version` and `placeholders` (files materialized by name "
             "only). A timeout or truncated transcript is never "
-            "reported as success."
+            "reported as success. Non-empty `staged` requires `authorize=true` when `RENFORGE_POLICY=enforce`."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -278,6 +278,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "timeout": (
                 "Lint timeout in seconds. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by "
                 "default); explicit values are clamped to 1-600."
+            ),
+            "authorize": (
+                "Explicitly authorize `staged` bytes when `RENFORGE_POLICY=enforce`; ignored without `staged`. "
+                "Lint runs their init code with your privileges, like `renforge_eval`."
             ),
         },
         parameter_schemas={
@@ -989,7 +993,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             "Wait for one stable condition (`label`, `screen`, or `expr`). Prefer `label` or `screen` when possible; "
             "`expr` is arbitrary Python evaluated repeatedly in the store namespace and may mutate game state, access the "
-            "filesystem, start processes, or use the network with the game process's permissions. Keep timeout bounded."
+            "filesystem, start processes, or use the network with the game process's permissions. Keep timeout bounded. "
+            "An `expr` requires `authorize=true` when `RENFORGE_POLICY=enforce`."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -1001,7 +1006,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Project root with active live session.",
             "label": "Target label to wait for; provide either label, screen, or expression.",
             "screen": "Target screen name to wait for.",
-            "expr": "Expression condition to evaluate and await success. Evaluated repeatedly during waiting.",
+            "expr": (
+                "Expression condition to evaluate and await success. Evaluated repeatedly during waiting. "
+                "It runs Python in the game, so it is open-world like `renforge_eval`."
+            ),
             "timeout": "Maximum wait time, a finite value between 0 and 120 seconds.",
             "interval": "Polling interval in seconds.",
             "state_profile": "Returned state shape: `minimal`, `interaction`, `debug`, or `full`.",
@@ -1009,6 +1017,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "max_depth": "Maximum object nesting depth in compact state, from 0 through 20.",
             "max_items": "Maximum list/map items in compact state, from 1 through 10000.",
             "max_output_bytes": "Payload cap for the result, from 64 through 2000000 bytes.",
+            "authorize": (
+                "Explicitly authorize an `expr` condition when `RENFORGE_POLICY=enforce`; ignored for label and "
+                "screen waits."
+            ),
         },
         parameter_schemas={
             "timeout": _limits(0, 120),

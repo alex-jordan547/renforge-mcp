@@ -213,10 +213,24 @@ def classify(name: str, params: Mapping[str, Any] | None = None) -> tuple[str, s
             return f"renforge_editor.{action}", RISK_MALFORMED
         return f"renforge_editor.{action}", risk
     if name == "renforge_eval":
-        expr = payload.get("expr")
-        if not isinstance(expr, str) or not expr.strip():
+        if _malformed_expr(payload.get("expr")):
             return "renforge_eval", RISK_MALFORMED
         return "renforge_eval", RISK_OPEN_WORLD
+    if name == "renforge_validate":
+        # Lint runs staged init code with the server's privileges, like eval;
+        # without it, it lints only the project's own code, as a launch runs it.
+        if payload.get("staged"):
+            return "renforge_validate.staged", RISK_OPEN_WORLD
+        return name, RISK_OBSERVATIONAL
+    if name == "renforge_wait_until":
+        # Its expr runs in the game like renforge_eval, as a scenario's
+        # wait step does; a label or screen condition only observes.
+        expr = payload.get("expr")
+        if expr is not None:
+            if _malformed_expr(expr):
+                return "renforge_wait_until", RISK_MALFORMED
+            return "renforge_wait_until.expr", RISK_OPEN_WORLD
+        return "renforge_wait_until", RISK_OBSERVATIONAL
     if name == "renforge_run_scenario":
         return _classify_scenario(payload.get("steps"))
     return name, RISK_UNMANAGED
@@ -281,6 +295,11 @@ def _is_allowed(
     if operation in settings.allow or operation.split(".", 1)[0] in settings.allow:
         return True
     return _authorize_flag(params.get("authorize")) is True
+
+
+def _malformed_expr(expr: Any) -> bool:
+    """Whether an expression to run in the game is unusable: not a non-empty string."""
+    return not isinstance(expr, str) or not expr.strip()
 
 
 def _authorize_flag(value: Any) -> bool | None:

@@ -64,7 +64,8 @@ The command is the same for every client. Example JSON configuration:
 }
 ```
 
-High-risk live tools are classified at invocation time. The default is
+High-risk live tools, `renforge_validate` with `staged` bytes, and
+`renforge_wait_until` with an `expr` are classified at invocation time. The default is
 `RENFORGE_POLICY=off` (record only). To enforce denials, set
 `RENFORGE_POLICY=enforce` in the MCP server environment and pass
 `authorize=true` on destructive or open-world calls, or see
@@ -372,7 +373,9 @@ load restarts the engine into the save, so the reply carries
 `restarting: true` and a null `restored_label`; read the label once the game
 answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
-120 seconds.
+120 seconds. An `expr` runs Python in the game, like `renforge_eval`, so under
+`RENFORGE_POLICY=enforce` it needs `authorize=true`; a `label` or `screen`
+wait does not.
 
 ## Pixel-perfect placement
 
@@ -613,7 +616,10 @@ describes this clean tree, not a live session.
 `staged` overlays UTF-8 text into the shadow without touching the project. Keys
 may be project-relative (`game/script.rpy`) or game-relative (`script.rpy`);
 absolute paths, `..`, and duplicate normalized paths are rejected. Staged bytes
-count against the shadow quotas.
+count against the shadow quotas. Lint runs their `init` code with the server's
+privileges, so under `RENFORGE_POLICY=enforce` a non-empty `staged` needs
+`authorize=true` or an allowlist entry for `renforge_validate.staged`, as
+`renforge_eval` does.
 
 Shadow quotas default to **10,000 files**, **500 MiB**, and **50,000
 directories**. Media files
