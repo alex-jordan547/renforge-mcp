@@ -65,6 +65,7 @@ from ..scene_diff import diff_scenes
 from ..scene_measure import measure_geometry
 from ..scene_wireframe import render_wireframe
 from ..util import write_json_atomic
+from ..util.files import receipt_names, receipt_path, receipt_root, receipt_target
 
 _SESSIONS: dict[str, BridgeSession] = {}
 _LAUNCH_RESPONSE_WAIT_SECONDS = 20.0
@@ -547,25 +548,6 @@ def _isolation_result(session: Any) -> dict[str, Any]:
     if home is not None:
         result["home"] = str(home)
     return result
-
-
-def _project_relative_path(project_path: str | Path, path: str | Path) -> str:
-    """Return a project-relative POSIX path, or an absolute POSIX path outside."""
-    project_root = Path(project_path).expanduser().resolve()
-    candidate = Path(path).expanduser()
-    if not candidate.is_absolute():
-        # Receipts name files inside the project, so a relative path is
-        # relative to the project root, never to the server's working
-        # directory.
-        candidate = project_root / candidate
-    try:
-        resolved = candidate.resolve()
-    except OSError:
-        resolved = candidate.absolute()
-    try:
-        return resolved.relative_to(project_root).as_posix()
-    except ValueError:
-        return resolved.as_posix()
 
 
 def _client(project_path: str | Path) -> BridgeClient:
@@ -1495,11 +1477,26 @@ def _save_slot_with_receipt(
         savedir = reply.get("savedir")
         if not isinstance(savedir, str) or not savedir:
             savedir = _known_savedir(project_path)
-        if savedir:
-            # This path is outside the project (Ren'Py savedir), so it stays
-            # absolute and is labeled by the explicit ``savedir`` field.
+        if not savedir:
+            # The save wrote files in a folder that nobody reported.
+            del reply["files_touched"]
+        elif not Path(savedir).is_absolute():
+            # Ren'Py documents ``config.savedir`` as a full path. A relative
+            # one is relative to the game's working directory, which the
+            # server does not know, and a ``~`` path is left as reported too,
+            # since the server cannot tell whether the game expanded it. The
+            # save wrote files that no receipt can name, so the key is
+            # omitted: an empty list would claim that nothing was written.
             reply["savedir"] = savedir
-            reply["files_touched"] = [savedir]
+            del reply["files_touched"]
+        else:
+            # The savedir is normally outside the project, so the receipt is
+            # its absolute POSIX path; ``savedir`` names the same directory in
+            # native form. Both come from one resolution of its links.
+            root = receipt_root(project_path)
+            target = receipt_target(root, savedir)
+            reply["savedir"] = str(target)
+            reply["files_touched"] = receipt_names(root, [target])
     return reply
 
 
@@ -2899,7 +2896,7 @@ def run_scenario(
         "failed": failed,
         "duration_ms": duration_ms,
         "files_touched": [
-            _project_relative_path(project_path, path) for path in capture_paths
+            receipt_path(project_path, path) for path in capture_paths
         ],
         "steps": results,
     }
@@ -3121,7 +3118,7 @@ def scene_tree(
         if save_as:
             saved_path = _save_scene_snapshot(project_path, save_as, reply)
             reply["saved_as"] = saved_path
-            reply["files_touched"] = [_project_relative_path(project_path, saved_path)]
+            reply["files_touched"] = [receipt_path(project_path, saved_path)]
         if diff_against:
             before = _load_scene_snapshot(project_path, diff_against, max_nodes=max_nodes)
             if before is None:
