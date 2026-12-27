@@ -42,7 +42,6 @@ from .util.files import (
     open_regular_at_nofollow,
     receipt_names,
     receipt_root,
-    receipt_target,
     replace_file_at_nofollow,
     scan_directory_nofollow,
     scan_target,
@@ -919,11 +918,12 @@ def import_selected_slots(
     # receipt rule: absolute POSIX paths, since the savedir is outside the project.
     touched: list[str] = []
 
-    # ``dest`` is resolved once, before anything is published: a published
-    # file, ``dest`` or a parent replaced by a link later still has its
-    # receipt name the folder the import wrote to, never the link's target.
+    # ``dest`` is canonical already (see the docstring) and is named as given,
+    # like the folders the import walks: resolving it here would follow a
+    # link swapped in after the walk above, and the receipt would name that
+    # link's target rather than the folder the import wrote to.
     receipt_base = receipt_root(project_root)
-    receipt_folder = receipt_target(receipt_base, dest)
+    receipt_folder = dest if dest.is_absolute() else receipt_base / dest
 
     def _receipts(names: Iterable[str]) -> list[str]:
         """Name the files ``names`` published in ``dest`` for the receipt."""
