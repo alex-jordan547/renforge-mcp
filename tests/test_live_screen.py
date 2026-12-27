@@ -1,26 +1,124 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 import types
+
+import pytest
 
 from renforge.save_isolation import LaunchIsolation
 from renforge.tools import live
 
 
 def test_save_slot_receipt_uses_the_bridge_savedir(tmp_path):
+    savedir = tmp_path / "saves"
+    project = tmp_path / "project"
+    project.mkdir()
+
     class FakeClient:
         def save_slot(self, slot, extra_info=""):
             return {
                 "ok": True,
                 "slot": slot,
-                "savedir": str(tmp_path / "saves"),
+                "savedir": str(savedir),
             }
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    # Outside the project: the receipt is the savedir's absolute POSIX path,
+    # and ``savedir`` names the same directory in native form.
+    assert reply["files_touched"] == [savedir.resolve().as_posix()]
+    assert reply["savedir"] == str(savedir.resolve())
+
+
+def test_save_slot_relative_savedir_is_reported_without_a_receipt(tmp_path):
+    # A relative savedir is relative to the game's working directory, not the
+    # project, so the reply keeps it as reported and names no folder.
+    project = tmp_path / "project"
+    project.mkdir()
+
+    for reported in ("saves", "~/saves"):
+        class FakeClient:
+            def save_slot(self, slot, extra_info="", reported=reported):
+                return {"ok": True, "slot": slot, "savedir": reported}
+
+        reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+        # A ``~`` path is not expanded on the game's behalf. The save wrote
+        # files, so the receipt is omitted rather than empty ("wrote nothing").
+        assert reply["savedir"] == reported
+        assert "files_touched" not in reply
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_save_slot_savedir_and_receipt_name_where_a_link_leads(tmp_path):
+    # Every receipt names where links lead; ``savedir`` in the same reply must
+    # name the same directory, not the link the bridge reported.
+    real = tmp_path / "real"
+    (real / "saves").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    project = tmp_path / "project"
+    project.mkdir()
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(tmp_path / "link" / "saves")}
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    assert reply["files_touched"] == [(real / "saves").resolve().as_posix()]
+    assert reply["savedir"] == str((real / "saves").resolve())
+
+
+def test_save_slot_savedir_and_receipt_come_from_one_resolution(tmp_path, monkeypatch):
+    # The savedir link is resolved once: a link retargeted between two
+    # resolutions could make ``savedir`` and the receipt name different folders.
+    (tmp_path / "saves").mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = []
+    real_target = live.receipt_target
+
+    def counting_target(root, path):
+        calls.append(path)
+        return real_target(root, path)
+
+    monkeypatch.setattr(live, "receipt_target", counting_target)
+    monkeypatch.setattr(live, "receipt_path", lambda *_args: pytest.fail("the savedir was resolved a second time"))
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(tmp_path / "saves")}
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    assert calls == [str(tmp_path / "saves")]
+    assert reply["files_touched"] == [(tmp_path / "saves").resolve().as_posix()]
+    assert reply["savedir"] == str((tmp_path / "saves").resolve())
+
+
+def test_save_slot_receipt_inside_the_project_is_project_relative(tmp_path):
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(tmp_path / "game" / "saves")}
 
     reply = live._save_slot_with_receipt(str(tmp_path), "slot1", "", FakeClient())
 
-    assert reply["files_touched"] == [str(tmp_path / "saves")]
-    assert reply["savedir"] == str(tmp_path / "saves")
+    assert reply["files_touched"] == ["game/saves"]
+
+
+def test_save_slot_with_no_known_savedir_omits_the_receipt(tmp_path, monkeypatch):
+    # The save succeeded, so an empty list ("wrote nothing") would be wrong.
+    monkeypatch.setattr(live, "_known_savedir", lambda project_path: None)
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot}
+
+    reply = live._save_slot_with_receipt(str(tmp_path), "slot1", "", FakeClient())
+
+    assert "files_touched" not in reply
 
 
 def test_save_slot_failure_declares_no_writes(tmp_path):

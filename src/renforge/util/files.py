@@ -9,7 +9,7 @@ import stat
 import struct
 import tempfile
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Iterable, Iterator, NoReturn, Union
 
 DATA_ENCODING: str = "utf-8"
@@ -30,6 +30,69 @@ class PrivatePathError(Exception):
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def receipt_path(project_root: str | Path, path: str | Path) -> str:
+    """Name ``path`` for a write receipt (``files_touched``).
+
+    A file inside the project is named by its project-relative POSIX path; a
+    file outside it, such as one in a session's savedir, by its absolute
+    POSIX path. A relative ``path`` is relative to the project root, never to
+    the server's working directory.
+
+    The path is resolved, so a receipt names where links lead (a receipt only
+    reports). A path that cannot be resolved, such as a link loop
+    (``RuntimeError`` on Python 3.11 and 3.12), is named as given, made
+    absolute; so is the project root, since a receipt is built after the
+    write and must not fail it.
+    """
+    root = receipt_root(project_root)
+    return _receipt_name(root, receipt_target(root, path))
+
+
+def receipt_root(project_root: str | Path) -> Path:
+    """Resolve ``project_root`` once, for :func:`receipt_target` and :func:`receipt_names` to share."""
+    return _resolve_or_absolute(Path(project_root).expanduser())
+
+
+def receipt_target(root: Path, path: str | Path) -> Path:
+    """Return the native path a receipt for ``path`` names, anchored at ``root`` and resolved.
+
+    For a reply that labels a written directory beside its receipt, such as
+    a save's ``savedir``, so the label and the receipt name the same place.
+    ``root`` comes from :func:`receipt_root`.
+    """
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    return _resolve_or_absolute(candidate)
+
+
+def receipt_names(root: Path, targets: Iterable[Path]) -> list[str]:
+    """Name ``targets`` that :func:`receipt_target` already resolved, without resolving them again.
+
+    For a caller that must name exactly what it resolved once: a directory
+    it also labels, or files it published under a resolved directory, whose
+    names a later link must not redirect. ``root`` is the one from
+    :func:`receipt_root` that the targets were anchored at.
+    """
+    return [_receipt_name(root, Path(target)) for target in targets]
+
+
+def _resolve_or_absolute(path: Path) -> Path:
+    """Resolve ``path``, or make it absolute as given when it cannot be resolved."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path.absolute()
+
+
+def _receipt_name(root: PurePath, resolved: PurePath) -> str:
+    """Name a resolved path relative to the resolved root, or absolute outside it, with ``/``."""
+    try:
+        return resolved.relative_to(root).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def _open_regular_nofollow(path: Path) -> tuple[int, os.stat_result]:
