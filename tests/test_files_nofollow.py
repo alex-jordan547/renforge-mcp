@@ -592,6 +592,85 @@ def test_windows_read_chains_need_only_traverse_on_the_way(
         assert access & files_module._WIN_FILE_READ_ATTRIBUTES
 
 
+@pytest.mark.parametrize(("target", "writable", "listable", "anchor_lists"), [
+    ("/Program Files/game/saves", False, False, False),
+    ("/Program Files/game/saves", False, True, False),
+    ("/", False, True, True),  # the anchor is the folder being listed
+    ("/", False, False, False),
+    ("/Program Files/game/saves", True, False, True),
+])
+def test_windows_read_chains_open_the_anchor_without_list_access(
+    monkeypatch: pytest.MonkeyPatch, target: str, writable: bool, listable: bool, anchor_lists: bool
+) -> None:
+    # A drive or share root may allow traversal but deny listing; a read
+    # through it must not ask the root for list access.
+    anchors: list[int | None] = []
+
+    def open_anchor(_path, *, action="atomic-write", writable=False, access=None):
+        anchors.append(access)
+        return 1
+
+    class _Info:
+        dwFileAttributes = files_module._WIN_FILE_ATTRIBUTE_DIRECTORY
+
+    monkeypatch.setattr(files_module, "_open_directory_nofollow_windows", open_anchor)
+    monkeypatch.setattr(files_module, "_win_nt_create", lambda **_k: 101)
+    monkeypatch.setattr(files_module, "_win_reject_reparse_handle", lambda *_a, **_k: _Info)
+    monkeypatch.setattr(files_module, "_win_close", lambda _handle: None)
+
+    files_module._open_directory_chain_nofollow_windows(Path(target), writable=writable, listable=listable)
+
+    access = anchors[0]
+    if access is None:  # the opener's default: list access included
+        assert anchor_lists
+    else:
+        assert bool(access & files_module._WIN_FILE_LIST_DIRECTORY) is anchor_lists
+        assert access & files_module._WIN_FILE_TRAVERSE and access & files_module._WIN_FILE_READ_ATTRIBUTES
+
+
+_WIN_READ = (
+    files_module._WIN_FILE_TRAVERSE
+    | files_module._WIN_FILE_READ_ATTRIBUTES
+    | files_module._WIN_SYNCHRONIZE
+)
+_WIN_DEFAULT = _WIN_READ | files_module._WIN_FILE_LIST_DIRECTORY
+_WIN_ADD = files_module._WIN_FILE_ADD_FILE | files_module._WIN_FILE_ADD_SUBDIRECTORY
+
+
+@pytest.mark.parametrize(("access", "writable", "expected"), [
+    (None, False, _WIN_DEFAULT),
+    (_WIN_READ, False, _WIN_READ),
+    (_WIN_READ, True, _WIN_READ | _WIN_ADD),
+    (None, True, _WIN_DEFAULT | _WIN_ADD),
+])
+def test_windows_directory_open_passes_the_chosen_access_to_createfile(
+    monkeypatch: pytest.MonkeyPatch, access: int | None, writable: bool, expected: int
+) -> None:
+    requested: list[int] = []
+
+    class _CreateFileW:
+        def __call__(self, _path, desired_access, *_rest):
+            requested.append(desired_access)
+            return 7
+
+    class _Kernel32:
+        CreateFileW = _CreateFileW()
+
+    class _Info:
+        dwFileAttributes = files_module._WIN_FILE_ATTRIBUTE_DIRECTORY
+
+    monkeypatch.setattr(files_module, "_win_advapi_kernel", lambda: (_Kernel32(), None))
+    monkeypatch.setattr(files_module, "_win_reject_reparse_handle", lambda *_a, **_k: _Info)
+
+    handle = files_module._open_directory_nofollow_windows(
+        Path("/Program Files"), writable=writable, access=access
+    )
+
+    assert handle == 7
+    assert requested == [expected]
+    assert requested[0] & files_module._WIN_SYNCHRONIZE
+
+
 def test_windows_nt_failures_keep_the_errors_callers_tell_apart() -> None:
     missing = files_module._win_nt_status_error(-0x3FFFFFCC, "NtCreateFile failed", "a.save")
     assert isinstance(missing, FileNotFoundError)
@@ -780,3 +859,55 @@ def test_a_file_swapped_for_a_fifo_before_the_open_is_refused_without_waiting(
     with pytest.raises(OSError):
         files_module._open_regular_nofollow(target)
     assert swapped
+
+
+class _OsWithFsync:
+    """``os`` as ``files_module`` sees it, with fsync replaced.
+
+    Patched on the module only, so no other code (or thread) sees it.
+    """
+
+    def __init__(self, fsync) -> None:
+        self.fsync = fsync
+
+    def __getattr__(self, name: str):
+        return getattr(os, name)
+
+
+def _interrupted_fsync(_fd: int) -> None:
+    raise KeyboardInterrupt
+
+
+def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+    # A truncated bridge file fails its digest check and blocks later launches.
+    target = tmp_path / "zzrenforge_bridge_x.rpy"
+
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(target, b"payload")
+    assert not target.exists()
+
+
+def _disk_full_fsync(_fd: int) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize(
+    ("fsync", "expected"),
+    [(_interrupted_fsync, KeyboardInterrupt), (_disk_full_fsync, OSError)],
+)
+def test_an_exclusive_write_keeps_its_error_when_the_partial_file_is_held(
+    tmp_path: Path, monkeypatch, fsync, expected: type[BaseException]
+) -> None:
+    # On Windows a scanner can hold the new file open, so removing the
+    # partial file fails. That PermissionError must not replace the write's
+    # own error (a full disk here), nor an interrupt.
+    class _HeldPath(type(Path())):
+        def unlink(self, missing_ok: bool = False) -> None:
+            raise PermissionError("file is held open")
+
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(fsync))
+    monkeypatch.setattr(files_module, "Path", _HeldPath)
+    with pytest.raises(expected) as excinfo:
+        files_module.write_exclusive_bytes(tmp_path / "zzrenforge_bridge_x.rpy", b"payload")
+    assert not isinstance(excinfo.value, PermissionError)

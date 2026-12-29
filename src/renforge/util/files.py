@@ -498,6 +498,11 @@ def replace_file_at_nofollow(
 
 
 def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Create *path* (never an existing file) with *data*, fsynced.
+
+    On any failure, an interrupt included, it removes the partial file if it
+    can and raises the original error either way.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -511,10 +516,13 @@ def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-    except Exception:
+    except BaseException:
+        # A partial bridge file would fail its digest check and block later
+        # launches, so an interrupt removes it too. A removal that fails must
+        # not replace the error (or the KeyboardInterrupt) that got here.
         try:
             target.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
         raise
 
@@ -2255,7 +2263,15 @@ def _open_directory_nofollow_windows(
     *,
     action: str = "atomic-write",
     writable: bool = False,
+    access: int | None = None,
 ) -> int:
+    """Open a directory by path without following a reparse point.
+
+    *access* replaces the default list, traverse and read-attributes rights
+    (a read-only chain asks for list access only where it lists). It must
+    include ``SYNCHRONIZE``; *writable* adds the add-file and add-folder
+    rights to it.
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -2271,12 +2287,13 @@ def _open_directory_nofollow_windows(
         ctypes.c_void_p,
     ]
     create_file.restype = wintypes.HANDLE
-    access = (
-        _WIN_FILE_LIST_DIRECTORY
-        | _WIN_FILE_TRAVERSE
-        | _WIN_FILE_READ_ATTRIBUTES
-        | _WIN_SYNCHRONIZE
-    )
+    if access is None:
+        access = (
+            _WIN_FILE_LIST_DIRECTORY
+            | _WIN_FILE_TRAVERSE
+            | _WIN_FILE_READ_ATTRIBUTES
+            | _WIN_SYNCHRONIZE
+        )
     if writable:
         access |= _WIN_FILE_ADD_FILE | _WIN_FILE_ADD_SUBDIRECTORY
     handle = create_file(
@@ -2326,9 +2343,14 @@ def _open_directory_chain_nofollow_windows(
     )
     read_access = _WIN_FILE_TRAVERSE | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
     parts = target.parts[1:]
-    handles: list[tuple[int, Path]] = [
-        (_open_directory_nofollow_windows(anchor, action=action), anchor)
-    ]
+    if writable:
+        anchor_handle = _open_directory_nofollow_windows(anchor, action=action)
+    else:
+        # A drive or share root may allow traversal but deny listing: ask
+        # for list access only when the anchor is the folder being listed.
+        anchor_access = read_access | (_WIN_FILE_LIST_DIRECTORY if listable and not parts else 0)
+        anchor_handle = _open_directory_nofollow_windows(anchor, action=action, access=anchor_access)
+    handles: list[tuple[int, Path]] = [(anchor_handle, anchor)]
 
     def reopen_last_writable() -> None:
         old_handle, current_path = handles[-1]

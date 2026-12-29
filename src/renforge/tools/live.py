@@ -1055,6 +1055,11 @@ def launch_game(
 
 
 def stop_game(project_path: str) -> dict:
+    """Stop the project's game or cancel its launch.
+
+    An owned session whose teardown did not finish returns ``ok: false`` with
+    ``BRIDGE_TEARDOWN_INCOMPLETE`` and stays registered, so stop can be retried.
+    """
     key = _key(project_path)
     with _LAUNCH_LOCK:
         task = _LAUNCHES.get(key)
@@ -1088,6 +1093,7 @@ def stop_game(project_path: str) -> dict:
         session = _SESSIONS.get(key)
 
     if session is not None:
+        cleaned = None  # read in the finally even when close() raises
         try:
             cleaned = session.close()
         finally:
@@ -1112,6 +1118,19 @@ def stop_game(project_path: str) -> dict:
                 ):
                     _LAUNCHES.pop(key, None)
         payload = cleaned if isinstance(cleaned, dict) else {"cleaned": {}, "failed": ["close"]}
+        if not session.closed:
+            # Part of the teardown did not finish (the game, its bridge files,
+            # its session folder or the Live Editor is still there); the
+            # session stays registered so stop can be retried.
+            failed = ", ".join(payload.get("failed") or ["close"])
+            message = f"Stopping did not finish: {failed}."
+            return {
+                "ok": False,
+                "was_running": True,
+                "code": "BRIDGE_TEARDOWN_INCOMPLETE",
+                "error": message,
+                **payload,
+            }
         return {"ok": True, "was_running": True, **payload}
 
     if (

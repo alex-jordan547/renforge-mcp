@@ -101,6 +101,7 @@
     "launch_version_invalid": "启动版本无效",
     "live_action_invalid": "未知的实时操作",
     "live_action_missing": "缺少实时操作",
+    "live_stop_incomplete": "游戏未完全停止，请再次点击停止",
     "live_warp_invalid": "实时跳转目标无效",
     "project_browser_failed": "项目浏览器失败",
     "project_browser_unknown_root": "项目浏览器未知根目录",

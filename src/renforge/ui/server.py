@@ -944,6 +944,9 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         if not await _check_token(request):
             return _unauthorized(request)
         result = await asyncio.to_thread(live.stop_game, str(runtime.root))
+        if result.get("code") == "BRIDGE_TEARDOWN_INCOMPLETE":
+            # The dashboard translates error_code; MCP callers keep `code`.
+            result = {**result, "error_code": "live_stop_incomplete"}
         return JSONResponse(result)
 
     async def saves_import(request: Request):

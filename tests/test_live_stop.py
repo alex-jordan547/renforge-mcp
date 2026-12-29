@@ -1240,3 +1240,47 @@ def test_an_explicit_savedir_on_a_warp_relaunch_is_honoured(tmp_path: Path, monk
     )
     assert knobs["savedir"] == "existing"
     assert knobs["home"] == "existing"
+
+
+def test_stop_game_reports_the_close_error_itself(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    key = live._key(project)
+
+    class _Exploding(_OwnedRunningSession):
+        def close(self) -> dict:
+            raise OSError("bridge socket gone")
+
+    session = _Exploding()
+    task = live._LaunchTask(project)
+    task.lifecycle = "ready"
+    task.session = session
+    live._LAUNCHES[key] = task
+    try:
+        # The error close() raised, not an UnboundLocalError from the cleanup code.
+        with pytest.raises(OSError, match="bridge socket gone"):
+            live.stop_game(str(project))
+        assert task.lifecycle == "closing"
+    finally:
+        live._LAUNCHES.pop(key, None)
+        live._SESSIONS.pop(key, None)
+
+
+def test_stop_game_reports_an_incomplete_teardown_as_not_ok(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    key = live._key(project)
+    session = _RetryingSession()
+    live._SESSIONS[key] = session
+    try:
+        result = live.stop_game(str(project))
+        # Still registered, so a second stop retries the teardown.
+        assert live._SESSIONS.get(key) is session
+        session.process_exited = True
+        retried = live.stop_game(str(project))
+    finally:
+        live._SESSIONS.pop(key, None)
+
+    assert result["ok"] is False
+    assert result["code"] == "BRIDGE_TEARDOWN_INCOMPLETE"
+    assert result["failed"] == ["process_alive"]
+    assert result["error"] == "Stopping did not finish: process_alive."
+    assert retried["ok"] is True

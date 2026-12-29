@@ -101,6 +101,7 @@
     "launch_version_invalid": "Launch version invalid",
     "live_action_invalid": "Live action is not a known action",
     "live_action_missing": "Live action missing",
+    "live_stop_incomplete": "Game did not stop completely; press Stop again",
     "live_warp_invalid": "Live warp invalid",
     "project_browser_failed": "Project browser failed",
     "project_browser_unknown_root": "Project browser unknown root",

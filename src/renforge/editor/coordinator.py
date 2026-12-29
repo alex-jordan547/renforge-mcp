@@ -304,21 +304,31 @@ class EditorCoordinator:
         self._recover_transactions()
 
     def start(self) -> EditorEndpoint:
+        """Listen on a loopback port and return its endpoint; idempotent while listening."""
         with self._lock:
             if self._listener is not None:
                 host, port = self._listener.getsockname()
                 return EditorEndpoint(str(host), int(port), self._token, PROTOCOL_VERSION)
 
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(16)
-            listener.settimeout(0.2)
-            self._listener = listener
-            self._stop_event.clear()
-            self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
-            self._accept_thread.start()
-            host, port = listener.getsockname()
+            try:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(16)
+                listener.settimeout(0.2)
+                host, port = listener.getsockname()
+                self._listener = listener
+                self._stop_event.clear()
+                accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+                accept_thread.start()
+            except BaseException:
+                # Forget the listener so a later start() makes a new one
+                # instead of returning a dead endpoint.
+                self._stop_event.set()
+                self._listener = None
+                listener.close()
+                raise
+            self._accept_thread = accept_thread
             return EditorEndpoint(str(host), int(port), self._token, PROTOCOL_VERSION)
 
     def attach_runtime_probe(self, probe: RuntimeProbe) -> None:

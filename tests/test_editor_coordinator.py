@@ -5662,3 +5662,87 @@ def test_project_relative_receipt_anchors_relative_paths_to_the_project(tmp_path
         ".renforge/scenes/a.json"
     )
     assert _project_relative_path(project, outside) == outside.resolve().as_posix()
+
+
+class _FakeListener:
+    """A listening socket whose chosen step fails."""
+
+    def __init__(self, fail: str, closed: list[bool]) -> None:
+        self.fail = fail
+        self.closed = closed
+
+    def _step(self, name: str) -> None:
+        if name == self.fail:
+            raise OSError(98, f"{name} failed")
+
+    def setsockopt(self, *_args) -> None:
+        self._step("setsockopt")
+
+    def bind(self, _address) -> None:
+        self._step("bind")
+
+    def listen(self, _backlog) -> None:
+        self._step("listen")
+
+    def settimeout(self, _timeout) -> None:
+        pass
+
+    def getsockname(self):
+        self._step("getsockname")
+        return ("127.0.0.1", 40000)
+
+    def accept(self):
+        raise OSError("closed")
+
+    def close(self) -> None:
+        self.closed.append(True)
+
+
+class _SocketModule:
+    """``socket`` as the coordinator sees it, making one fake listener.
+
+    Patched on the coordinator module only, so no other code sees it.
+    """
+
+    def __init__(self, listener: _FakeListener) -> None:
+        self._listener = listener
+
+    def socket(self, *_args) -> _FakeListener:
+        return self._listener
+
+    def __getattr__(self, name: str):
+        return getattr(socket, name)
+
+
+class _ThreadingWithoutThreads:
+    """``threading`` as the coordinator sees it, where no thread can start."""
+
+    class Thread:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    def __getattr__(self, name: str):
+        return getattr(threading, name)
+
+
+@pytest.mark.parametrize("fail", ["setsockopt", "bind", "listen", "getsockname", "thread"])
+def test_start_closes_the_listener_when_starting_it_fails(
+    tmp_path: Path, monkeypatch, fail: str
+) -> None:
+    # A listener left set after a failed start would make every later
+    # start() return that dead endpoint.
+    from renforge.editor import coordinator as coordinator_mod
+
+    project, _source = _make_project(tmp_path)
+    coordinator = EditorCoordinator(project, _make_sdk(tmp_path))
+    closed: list[bool] = []
+    monkeypatch.setattr(coordinator_mod, "socket", _SocketModule(_FakeListener(fail, closed)))
+    if fail == "thread":
+        monkeypatch.setattr(coordinator_mod, "threading", _ThreadingWithoutThreads())
+    with pytest.raises((OSError, RuntimeError)):
+        coordinator.start()
+    assert closed == [True]
+    assert coordinator._listener is None

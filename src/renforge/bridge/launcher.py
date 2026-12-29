@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -20,7 +21,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .guard import guard_block, guard_rpy
 from ..launch_env import (
@@ -359,6 +360,7 @@ class ProjectBridgeLock:
 
 
 _DEFERRED_LOCKS: set[ProjectBridgeLock] = set()
+_LOG = logging.getLogger(__name__)
 
 def _editor_screen_sources() -> list[Path]:
     """The region screens, in a stable order.
@@ -1372,6 +1374,115 @@ def _signal_process(process: subprocess.Popen, headless: bool, *, force: bool) -
         pass
 
 
+# How long a failed launch's cleanup retries removing the session folder and
+# the bridge files once the game has exited. A file still held open (a virus
+# scan, an indexer) clears quickly; an ownership conflict never does. The
+# project lock is held only while bridge files are left.
+_REAP_ARTIFACT_SECONDS: float = 60.0
+_REAP_FIRST_DELAY: float = 0.1
+_REAP_MAX_DELAY: float = 1.0
+
+
+def _remove_session_root(path: Path | None) -> bool:
+    """Remove a failed launch's temporary session folder; ``True`` once it is gone."""
+    if path is None:
+        return True
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+def _remove_failed_launch_artifacts(
+    project_root: Path, session_id: str | None
+) -> Exception | None:
+    """Remove a failed launch's bridge files; ``None`` once they are gone, else the error."""
+    try:
+        remove_bridge_artifacts(project_root, expected_session_id=session_id)
+    except Exception as exc:
+        # FileNotFoundError too: a file that vanished mid-removal can leave
+        # the manifest behind. Once all is gone the retry finds no manifest.
+        return exc
+    return None
+
+
+def _finish_failed_launch_cleanup(
+    project_root: Path,
+    temporary_savedir: Path | None,
+    session_id: str | None,
+    *,
+    root_removed: bool,
+    artifacts_removed: bool,
+    on_artifacts_removed: Callable[[], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Retry what a failed launch left behind, for at most ``_REAP_ARTIFACT_SECONDS``.
+
+    Call it only once the game has exited. *on_artifacts_removed* runs once,
+    as soon as the bridge files are gone. Returns what is still left, which
+    is also logged as a warning: nothing else would report a session folder
+    left behind. The next launch's own artifact checks report bridge files.
+    """
+    deadline = clock() + _REAP_ARTIFACT_SECONDS
+    delay = _REAP_FIRST_DELAY
+    artifact_error: Exception | None = None
+    while True:
+        # The session folder is RenForge's own: removing it does not depend
+        # on the bridge files in the game folder, so it goes first.
+        if not root_removed:
+            root_removed = _remove_session_root(temporary_savedir)
+        if not artifacts_removed:
+            artifact_error = _remove_failed_launch_artifacts(project_root, session_id)
+            artifacts_removed = artifact_error is None
+        if artifacts_removed and on_artifacts_removed is not None:
+            callback, on_artifacts_removed = on_artifacts_removed, None
+            try:
+                callback()
+            except Exception as exc:
+                # Releasing the lock must not end the session folder's retries.
+                _LOG.warning(
+                    "Could not release the project lock after a failed launch (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
+        if (root_removed and artifacts_removed) or clock() >= deadline:
+            break
+        sleep(delay)
+        delay = min(delay * 2, _REAP_MAX_DELAY)
+    left: list[str] = []
+    if not root_removed:
+        left.append(f"session folder {temporary_savedir}")
+    if not artifacts_removed:
+        left.append(
+            f"bridge files in {Path(project_root) / 'game'}"
+            f" ({type(artifact_error).__name__}: {artifact_error})"
+        )
+    if left:
+        _LOG.warning("Could not remove after a failed launch: %s", "; ".join(left))
+    return left
+
+
+def _start_reaper(
+    name: str, left: str, target: Callable[..., Any], *args: Any, **kwargs: Any
+) -> threading.Thread | None:
+    """Run a failed launch's cleanup on a daemon thread.
+
+    A thread that cannot start is logged with what stays behind (*left*)
+    instead of raised: the caller is handling the launch's own error.
+    """
+    thread = threading.Thread(target=target, args=args, kwargs=kwargs, name=name, daemon=True)
+    try:
+        thread.start()
+    except Exception as exc:  # RuntimeError: can't start new thread
+        _LOG.warning(
+            "Could not start the cleanup after a failed launch (%s: %s); left: %s",
+            type(exc).__name__,
+            exc,
+            left,
+        )
+        return None
+    return thread
+
+
 def _teardown_failed_launch(
     process: subprocess.Popen,
     headless: bool,
@@ -1381,20 +1492,44 @@ def _teardown_failed_launch(
     *,
     expected_session_id: str | None = None,
 ) -> None:
+    """Stop a failed launch's game and remove its session folder and bridge files.
+
+    What cannot be removed at once is retried on a daemon thread; while
+    bridge files are left that thread owns the project lock (``is_deferred``).
+    """
     session_id = expected_session_id or project_lock.owned_session_id
+    root_removed = artifacts_removed = False
     if _terminate(process, headless):
-        try:
-            remove_bridge_artifacts(project_root, expected_session_id=session_id)
-            if temporary_savedir is not None:
-                shutil.rmtree(temporary_savedir, ignore_errors=False)
+        root_removed = _remove_session_root(temporary_savedir)
+        artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id) is None
+        if artifacts_removed:
+            if not root_removed:
+                # The game is gone and the project is clean; only RenForge's
+                # own session folder is left (a file held open for a moment).
+                # Retry it apart: holding the project lock for it would make
+                # the automatic relaunch fail with BRIDGE_PROJECT_LOCKED.
+                _start_reaper(
+                    "renforge-session-folder-reaper",
+                    f"session folder {temporary_savedir}",
+                    _finish_failed_launch_cleanup,
+                    project_root,
+                    temporary_savedir,
+                    session_id,
+                    root_removed=False,
+                    artifacts_removed=True,
+                )
             return
-        except FileNotFoundError:
-            return
-        except Exception:
-            pass
 
     project_lock.is_deferred = True
     _DEFERRED_LOCKS.add(project_lock)
+
+    def free_lock() -> None:
+        # Safe to call twice: release() does nothing once released. It
+        # closes the lock file even when unlocking raises, so forget it then too.
+        try:
+            project_lock.release()
+        finally:
+            _DEFERRED_LOCKS.discard(project_lock)
 
     def reap() -> None:
         while process.poll() is None:
@@ -1402,22 +1537,26 @@ def _teardown_failed_launch(
                 process.wait(timeout=1.0)
             except Exception:
                 time.sleep(0.1)
-        while True:
-            try:
-                remove_bridge_artifacts(project_root, expected_session_id=session_id)
-                if temporary_savedir is not None:
-                    shutil.rmtree(temporary_savedir, ignore_errors=False)
-                project_lock.release()
-                _DEFERRED_LOCKS.discard(project_lock)
-                return
-            except FileNotFoundError:
-                project_lock.release()
-                _DEFERRED_LOCKS.discard(project_lock)
-                return
-            except Exception:
-                time.sleep(0.1)
+        # Retry, but not forever: holding the lock would keep every later
+        # launch out with no reason given. Once the bridge files are gone the
+        # lock goes too; a session folder left alone is retried without it.
+        try:
+            _finish_failed_launch_cleanup(
+                project_root,
+                temporary_savedir,
+                session_id,
+                root_removed=root_removed,
+                artifacts_removed=artifacts_removed,
+                on_artifacts_removed=free_lock,
+            )
+        finally:
+            free_lock()
 
-    threading.Thread(target=reap, name="renforge-bridge-reaper", daemon=True).start()
+    left = [f"bridge files in {Path(project_root) / 'game'}"]
+    if temporary_savedir is not None and not root_removed:
+        left.append(f"session folder {temporary_savedir}")
+    left.append("the project lock until RenForge exits")
+    _start_reaper("renforge-bridge-reaper", "; ".join(left), reap)
 
 
 __all__ = [

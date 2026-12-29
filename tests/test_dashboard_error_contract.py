@@ -355,3 +355,24 @@ def test_api_warp_rejects_unknown_label_with_code(tmp_path: Path) -> None:
     assert payload["ok"] is False
     assert payload["error_code"] == "warp_target_unknown"
     assert payload["details"]["target"] == "unknownlabel"
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+def test_api_live_stop_names_an_incomplete_stop_for_the_dashboard(tmp_path: Path, monkeypatch) -> None:
+    import renforge.ui.server as server
+
+    project = _project_root(tmp_path)
+    incomplete = {
+        "ok": False,
+        "was_running": True,
+        "code": "BRIDGE_TEARDOWN_INCOMPLETE",
+        "error": "Stopping did not finish: process_alive.",
+        "cleaned": {},
+        "failed": ["process_alive"],
+    }
+    monkeypatch.setattr(server.live, "stop_game", lambda _project_path: dict(incomplete))
+    client = TestClient(create_ui_app(project, ui_token="token"))
+    response = client.post("/api/live/stop?token=token", json={})
+
+    assert response.status_code == 200
+    assert response.json() == {**incomplete, "error_code": "live_stop_incomplete"}
