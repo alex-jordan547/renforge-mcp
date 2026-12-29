@@ -64,3 +64,34 @@ def test_event_matches_rejects_other_correlation():
     }
     assert event_matches(event, interaction_id="b", expected_types=["quick_save.completed"]) is False
     assert event_matches(event, interaction_id="a", expected_types=["quick_save.completed"]) is True
+
+
+def test_event_matches_can_require_a_correlation():
+    event = {"type": "skip.started"}
+    assert event_matches(event, interaction_id="click-1", expected_types=("skip.started",))
+    assert not event_matches(event, interaction_id="click-1", expected_types=("skip.started",),
+                             require_correlation=True)
+    assert event_matches({"type": "skip.started", "correlation_id": "click-1"}, interaction_id="click-1",
+                         expected_types=("skip.started",), require_correlation=True)
+
+
+def test_a_required_correlation_without_an_interaction_id_matches_nothing():
+    """An uncorrelated event must not satisfy a strict wait that names no interaction."""
+    event = {"type": "skip.started"}
+    assert event_matches(event, interaction_id=None, expected_types=("skip.started",))
+    assert not event_matches(event, interaction_id=None, expected_types=("skip.started",),
+                             require_correlation=True)
+    polled = []
+
+    def poll(since: int):
+        polled.append(since)
+        return {"events": [event], "cursor": 1}
+
+    result = wait_for_effect(poll, since=0, interaction_id=None, expected_types=("skip.started",),
+                             timeout=0.05, interval=0, require_correlation=True)
+    assert result["ok"] is False
+    assert "interaction_id" in result["error"]
+    assert polled == []
+    # The permissive default still accepts it.
+    assert wait_for_effect(poll, since=0, interaction_id=None, expected_types=("skip.started",),
+                           timeout=0.05, interval=0)["ok"] is True

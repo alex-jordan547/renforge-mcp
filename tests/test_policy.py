@@ -298,3 +298,17 @@ def test_denied_open_world_scenario_steps_never_run(monkeypatch, tmp_path) -> No
     )
     assert allowed_payload == {"ok": True}
     assert len(calls) == 1
+
+
+def test_observe_only_observes() -> None:
+    assert classify("renforge_observe", {"project_path": "/tmp/game"}) == (
+        "renforge_observe",
+        RISK_OBSERVATIONAL,
+    )
+
+
+def test_explain_only_observes() -> None:
+    assert classify("renforge_explain", {"project_path": "/tmp/game", "variables": ["day"]}) == (
+        "renforge_explain",
+        RISK_OBSERVATIONAL,
+    )

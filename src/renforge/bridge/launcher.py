@@ -43,6 +43,7 @@ from ..editor import BridgeRuntimeProbe, EditorCoordinator, EditorEndpoint
 from ..util.files import PrivatePathError, ensure_private_directory
 
 _BRIDGE_RESOURCE: Path = Path(__file__).parent / "bridge.rpy"
+_EXPLAIN_RESOURCE: Path = Path(__file__).parent / "explain.rpy"
 _EDITOR_RESOURCE: Path = Path(__file__).parent / "editor.rpy"
 _EDITOR_SCREENS_RESOURCE: Path = Path(__file__).parent / "screens"
 _EDITOR_ASSETS_RESOURCE: Path = Path(__file__).parent / "editor_assets"
@@ -373,8 +374,25 @@ def _editor_screen_sources() -> list[Path]:
 
 
 def bridge_payload() -> bytes:
-    """The injected bridge script, its builtins and imports bound to private names (guard.py)."""
-    return guard_block(_BRIDGE_RESOURCE.read_text(encoding="utf-8")).encode("utf-8")
+    """The injected bridge script, its builtins and imports bound to private names (guard.py).
+
+    The bridge carries the host's ``renforge/interaction.py`` source in place
+    of its one ``"__RENFORGE_INTERACTION_SOURCE__"`` marker, so control ids,
+    roles and operations have one implementation on both sides.
+
+    ``explain.rpy`` (the ``renforge_explain`` handlers) follows as a second
+    ``init 1 python:`` block, which Ren'Py runs after the bridge's. Like the
+    editor's panels, the source is split and the injected artifact is one
+    file, so the bridge keeps one manifest entry, digest and cleanup path.
+    """
+    source = (Path(__file__).parent.parent / "interaction.py").read_text(encoding="utf-8")
+    template = _BRIDGE_RESOURCE.read_text(encoding="utf-8")
+    marker = '"__RENFORGE_INTERACTION_SOURCE__"'
+    if template.count(marker) != 1:
+        raise ValueError("bridge must contain exactly one gameplay contract marker")
+    bridge = guard_block(template.replace(marker, repr(source)))
+    explain = guard_block(_EXPLAIN_RESOURCE.read_text(encoding="utf-8"))
+    return (bridge + "\n\n" + explain).encode("utf-8")
 
 
 def _editor_payload() -> bytes:

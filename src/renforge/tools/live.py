@@ -19,12 +19,15 @@ import math
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
 from ..autopilot import autopilot as _autopilot
-from ..bridge.client import BridgeClient, BridgeError, poll_command
+from ..interaction import classify
+from ..observe import apply_screenshot
+from ..bridge.client import BridgeClient, BridgeError, BridgeNotRunningError, poll_command
 from ..bridge.launcher import (
     BridgeSession,
     launch_with_bridge,
@@ -574,8 +577,11 @@ def _client(project_path: str | Path) -> BridgeClient:
 
 
 def _with_client(project_path: str | Path, fn: Callable[[BridgeClient], dict]) -> dict:
+    """Run ``fn`` with the project's bridge client; a missing or starting game is an ``ok: false`` reply with its code."""
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -1373,8 +1379,68 @@ def inspect_screen(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: c.inspect_screen(name.strip()))
 
 
+def explain(
+    project_path: str,
+    label: str | None = None,
+    screen: str | None = None,
+    id: str | None = None,
+    limit: int = 200,
+    source: str | None = None,
+    query: str | None = None,
+    search: str | None = None,
+    variables: list[str] | None = None,
+) -> dict:
+    """Explain where game content is defined and what it does."""
+    return _with_client(
+        project_path,
+        lambda c: c.explain(label=label, screen=screen, id=id, source=source,
+                            query=query, search=search, limit=limit, variables=variables),
+    )
+
+
 def advance(project_path: str) -> dict:
     return _with_client(project_path, lambda c: c.advance())
+
+
+# A screenshot that does not decode; PIL raises OSError for a corrupt image.
+_INVALID_SCREENSHOT = (ValueError, TypeError, OSError)
+
+
+def _observation_from_reply(reply: dict) -> dict:
+    """Classify a bridge ``observe`` reply; a delivered PNG is bounded and kept in ``_png``."""
+    if not isinstance(reply, dict):
+        return {"ok": False, "error": "observe reply must be an object"}
+    if reply.get("ok") is False or reply.get("error"):
+        result = dict(reply)
+        result["ok"] = False
+        return result
+    try:
+        raw, png = apply_screenshot(reply)
+    except _INVALID_SCREENSHOT as exc:
+        return {"ok": False, "error": f"invalid screenshot: {exc}"}
+    snapshot = classify(raw)
+    snapshot["ok"] = True
+    if png is not None:
+        snapshot["_png"] = png
+    return snapshot
+
+
+def observe(project_path: str, *, screenshot: bool = True, deadline: float | None = None) -> dict:
+    """Read one interaction snapshot. ``stable`` false is still returned.
+
+    ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    A requested screenshot the bridge could not capture is an error.
+    """
+
+    def _handler(client: BridgeClient) -> dict:
+        reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
+        observation = _observation_from_reply(reply if isinstance(reply, dict) else {})
+        if screenshot and observation.get("ok") is True and "_png" not in observation:
+            return {"ok": False, "error": "screenshot capture failed; observe again, "
+                                          "or pass screenshot=false for the snapshot alone"}
+        return observation
+
+    return _with_client(project_path, _handler)
 
 
 def _next_cursor(project_path: str) -> int:
@@ -1702,34 +1768,54 @@ def _import_into_owned_session(
         return import_selected_slots(selection, destination, project_root=project_root)
 
 
-def _filter_narrative_choices(raw_choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only choices that come from the active narrative choice screen."""
-
-    choices: list[dict[str, Any]] = []
-    for choice in raw_choices:
-        if not isinstance(choice, dict):
-            continue
-        if choice.get("screen") == "choice":
-            choices.append(choice)
-    return choices
-
-
 def list_choices(project_path: str) -> dict:
-    def _handler(client: BridgeClient) -> dict:
-        state = client.get_state()
-        if not bool(state.get("menu")):
-            return {"ok": True, "choices": []}
+    """List the choices of the menu the game is showing now.
 
-        raw_choices = client.list_choices()
-        if not isinstance(raw_choices, list):
-            raw_choices = []
-        return {"ok": True, "choices": _filter_narrative_choices(raw_choices)}
+    They are the visible controls backed by the active Ren'Py menu's
+    ``items``, whatever the menu screen is called (custom and NVL included).
+    ``observation_id`` names the frame they were listed from: sent to
+    select_choice with a listed ``index``, it refuses that index as stale
+    once the frame changed.
+    """
+
+    def _handler(client: BridgeClient) -> dict:
+        info = client.list_menu_choices_info()
+        result: dict[str, Any] = {"ok": True, "choices": info.get("choices") or []}
+        observation_id = info.get("observation_id")
+        if isinstance(observation_id, str) and observation_id:
+            result["observation_id"] = observation_id
+        return result
 
     return _with_client(project_path, _handler)
 
 
-def select_choice(project_path: str, text: str | None = None, index: int | None = None) -> dict:
-    return _with_client(project_path, lambda c: c.select_choice(text=text, index=index))
+def _classified_observation(reply: Any) -> Any:
+    """``reply`` with a bridge observation it carries classified, as renforge_observe returns it.
+
+    A refused click or choice carries the bridge's raw records of the
+    current interaction; agents read them in the observation's shape.
+    """
+    if isinstance(reply, dict) and isinstance(reply.get("observation"), dict):
+        reply = dict(reply)
+        reply["observation"] = _observation_from_reply(reply["observation"])
+        reply["observation"].pop("_png", None)
+    return reply
+
+
+def select_choice(project_path: str, text: str | None = None, index: int | None = None,
+                  *, interaction: int | None = None, session_id: str | None = None,
+                  observation_id: str | None = None) -> dict:
+    """Select one choice of the current menu by its ``text`` or listed ``index``.
+
+    ``interaction``, ``session_id`` and ``observation_id`` (from an
+    observation) make the selection refuse with ``stale`` when the game has
+    moved on since. A caption that more than one control shares needs its
+    ``index``. A refusal comes back as ``ok`` false with the bridge's reason.
+    """
+    guards = {key: value for key, value in dict(interaction=interaction, session_id=session_id,
+              observation_id=observation_id).items() if value is not None}
+    return _with_client(project_path, lambda c: _classified_observation(
+        c.select_choice(text=text, index=index, **guards)))
 
 
 def list_ui_elements(
@@ -1780,19 +1866,29 @@ def click_element(
     wait_for_effect: bool = False,
     effect_timeout: float = 5.0,
 ) -> dict:
-    """Click a visible control by semantic text or an ID from list_ui_elements.
+    """Click a visible control by semantic text or an ID from list_ui_elements or observe.
+
+    A refusal for an unsettled frame carries the current ``observation``.
 
     When ``wait_for_effect`` is true, poll business events correlated to this
     click (e.g. ``quick_save.completed``) for up to ``effect_timeout`` seconds.
+    Without ``interaction_id``, the click gets its own, returned with the
+    effect. Only an event carrying the click's id satisfies the wait, not
+    another click's event or an uncorrelated one.
     """
 
     def _handler(client: BridgeClient) -> dict:
         cursor = 0
+        own_id = interaction_id
         if wait_for_effect:
             try:
                 cursor = int(client.poll_events(0).get("cursor") or 0)
             except Exception:
                 cursor = 0
+            if own_id is None:
+                # The wait accepts only this click's events, not a matching
+                # event from another click on the same game.
+                own_id = f"click_element-{uuid.uuid4().hex}"
         kwargs: dict[str, Any] = {
             "text": text,
             "id": id,
@@ -1802,12 +1898,12 @@ def click_element(
         }
         if expected_frame_id is not None:
             kwargs["expected_frame_id"] = expected_frame_id
-        if interaction_id is not None:
-            kwargs["interaction_id"] = interaction_id
+        if own_id is not None:
+            kwargs["interaction_id"] = own_id
         reply = client.click_element(**kwargs)
         if not wait_for_effect or not isinstance(reply, dict) or not reply.get("ok", True):
             return reply
-        iid = reply.get("interaction_id") or interaction_id
+        iid = reply.get("interaction_id") or own_id
         action_name = None
         element = reply.get("element") if isinstance(reply.get("element"), dict) else {}
         action_name = reply.get("action") or element.get("action")
@@ -1820,6 +1916,9 @@ def click_element(
             interaction_id=str(iid) if iid is not None else None,
             expected_types=expected,
             timeout=effect_timeout,
+            # The bridge correlates every event a click emits; an uncorrelated
+            # one (a skip the game started itself) is not this click's.
+            require_correlation=iid is not None,
         )
         result = dict(reply)
         if effect.get("ok"):
@@ -1831,7 +1930,7 @@ def click_element(
 
     return _with_client(
         project_path,
-        _handler,
+        lambda client: _classified_observation(_handler(client)),
     )
 
 
@@ -2175,10 +2274,14 @@ def click_at(
     expected_screenshot: str | dict[str, Any] | None = None,
     expected_state: dict[str, Any] | None = None,
     expected_screenshot_hash: str | None = None,
-    expected_frame_id: str | None = None,
+    expected_frame_id: str | dict[str, Any] | None = None,
     coordinate_space: str = "logical",
 ) -> dict:
-    """Click screen coordinates with optional screenshot/state guards."""
+    """Click screen coordinates with optional screenshot/state guards.
+
+    ``expected_frame_id`` may be an observation's ``frame`` descriptor; see
+    :meth:`BridgeClient.click_at`.
+    """
     def _handler(client: BridgeClient) -> dict:
         kwargs: dict[str, Any] = {}
         if expected_screenshot is not None:
@@ -2377,7 +2480,8 @@ def get_errors(project_path: str, since: int = 0) -> dict:
             event
             for event in events
             if isinstance(event, dict)
-            and str(event.get("type", "")).lower() in {"error", "exception"}
+            # bridge.error: a bridge fault in an engine callback (the game ran on).
+            and str(event.get("type", "")).lower() in {"error", "exception", "bridge.error"}
         ]
         return {"ok": True, "events": errors, "cursor": reply.get("cursor", cursor)}
     except Exception:
@@ -2434,6 +2538,8 @@ def wait_until(
 
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -2725,6 +2831,10 @@ def run_scenario(
                     raise RuntimeError(reply.get("error") or "click failed")
                 step_result["status"] = "passed"
                 step_result["clicked"] = reply.get("id") or reply.get("text")
+                if reply.get("nested_interaction"):
+                    # As for select_choice: the control's action opened a
+                    # nested interaction and is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click(%s)" % (step_result["clicked"],)
             elif action == "click_at":
                 coords = payload if isinstance(payload, dict) else {}
@@ -2738,6 +2848,9 @@ def run_scenario(
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error") or "click_at failed")
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # As for click: the action under the point is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click_at(%s,%s)" % (coords.get("x"), coords.get("y"))
             elif action == "advance":
                 # Schema: null, an integer >= 1, or {"count": integer >= 1}.
@@ -2804,6 +2917,11 @@ def run_scenario(
                 if not reply.get("ok", True) and reply.get("error"):
                     raise RuntimeError(reply.get("error"))
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # The choice's action opened a nested interaction and is
+                    # still running: the next steps act on that interaction,
+                    # and the choice completes only when it ends.
+                    step_result["nested_interaction"] = True
                 last_action = "select_choice"
             elif action == "capture":
                 label = "scenario-capture"
@@ -3236,7 +3354,9 @@ __all__ = [
     "stop_all",
     "game_state",
     "inspect_screen",
+    "explain",
     "advance",
+    "observe",
     "control",
     "send_input",
     "saves",

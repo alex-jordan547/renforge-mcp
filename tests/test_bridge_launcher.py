@@ -1933,6 +1933,18 @@ def test_injected_payload_is_the_sum_of_every_source_file() -> None:
     assert [path.name for path in screens] == sorted(path.name for path in screens)
 
 
+def test_bridge_payload_appends_explain_after_the_bridge() -> None:
+    """explain.rpy rides in the one bridge artifact, in a block that runs after the bridge's."""
+    from renforge.bridge.guard import guard_block
+    from renforge.bridge.launcher import _EXPLAIN_RESOURCE, bridge_payload
+
+    payload = bridge_payload().decode("utf-8")
+    assert payload.endswith(guard_block(_EXPLAIN_RESOURCE.read_text(encoding="utf-8")))
+    headers = [line for line in payload.splitlines() if line.startswith("init ")]
+    # The explain block registers its handler in the table the bridge's block builds.
+    assert headers == ["init python:", "init 1 python:"]
+
+
 def test_region_screens_are_not_duplicated_in_the_core_file() -> None:
     """A screen defined twice would silently shadow itself after a refactor."""
     from renforge.bridge.launcher import _EDITOR_RESOURCE, _editor_screen_sources

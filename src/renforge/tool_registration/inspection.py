@@ -6,9 +6,12 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from ..bridge.client import BridgeNotRunningError
+
 TOOL_NAMES = (
     "renforge_diff_screenshots",
     "renforge_scene_tree",
+    "renforge_explain",
     "renforge_measure",
     "renforge_screenshot",
     "renforge_capture_screenshot",
@@ -47,6 +50,8 @@ def build_wrappers(context):
             else:
                 try:
                     after = live.screenshot_png(project_path)
+                except BridgeNotRunningError as exc:
+                    return {"ok": False, "code": exc.code, "error": str(exc)}
                 except FileNotFoundError:
                     return {"ok": False, "error": "no running game; call renforge_launch first"}
             return diff_images(before, after, threshold=threshold)
@@ -137,6 +142,65 @@ def build_wrappers(context):
                 "max_items": max_items,
                 "max_output_depth": max_output_depth,
                 "max_output_bytes": max_output_bytes,
+            },
+        )
+
+
+    def renforge_explain(
+        project_path: str,
+        label: str = "",
+        screen: str = "",
+        id: str = "",
+        limit: int = 200,
+        source: str = "",
+        query: str = "",
+        search: str = "",
+        variables: list[str] | None = None,
+    ) -> dict:
+        """Explain where game content is defined and what it does, without evaluating its code.
+
+        Reads the running game's loaded syntax trees, so it also works for
+        games that ship only ``.rpa``/``.rpyc``. With no selector it indexes
+        labels and screens, filtered by ``query``. ``label`` lists a label's
+        statements, ``screen`` its displayable tree, and ``id`` (a control id
+        from ``renforge_observe``) or ``source`` (a ``file:line`` from observe or
+        an input candidate) the statement there with its enclosing conditions;
+        ``id`` finds the control as observe does, which asks each button's
+        action whether it is selected or sensitive.
+        ``search`` finds case-insensitive text in every loaded statement
+        (dialogue, Python source, conditions, menu choices, jump targets).
+        ``variables`` reads named store variables or dotted fields as data
+        (the one selector that returns game state rather than code); nothing
+        is called or evaluated. ``limit`` (1-2000) bounds the statements,
+        nodes, or index entries returned.
+        """
+        return _log_tool_call(
+            name="renforge_explain",
+            params={
+                "project_path": project_path,
+                "label": label,
+                "screen": screen,
+                "id": id,
+                "limit": limit,
+                "source": source,
+                "query": query,
+                "search": search,
+                "variables": variables,
+            },
+            project_root=project_path,
+            fn=live.explain,
+            args=(project_path,),
+            kwargs={
+                "label": label or None,
+                "screen": screen or None,
+                "id": id or None,
+                "source": source or None,
+                "query": query or None,
+                "search": search or None,
+                "limit": limit,
+                # An explicit [] reaches the bridge, which refuses it;
+                # only an omitted list means "not given".
+                "variables": variables,
             },
         )
 
@@ -232,6 +296,8 @@ def build_wrappers(context):
                         rulers=rulers,
                         crosshair=(crosshair_x, crosshair_y) if crosshair_x >= 0 else None,
                     )
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             except FileNotFoundError:
                 return {"ok": False, "error": "no running game; call renforge_launch first"}
             except Exception as exc:  # pragma: no cover - defensive
@@ -291,7 +357,10 @@ def build_wrappers(context):
                 raise ValueError("width and height must be non-negative")
             if (crosshair_x < 0) != (crosshair_y < 0):
                 raise ValueError("crosshair_x and crosshair_y must be provided together")
-            png = live.screenshot_png(project_path, width=width, height=height)
+            try:
+                png = live.screenshot_png(project_path, width=width, height=height)
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             if crop_width or crop_height or crop_x or crop_y or scale != 1.0:
                 from ..image_ops import transform_png
                 png = transform_png(png, crop_x=crop_x, crop_y=crop_y,
@@ -368,7 +437,10 @@ def build_wrappers(context):
                 raise ValueError("region_width and region_height must be provided together")
             if (region_x or region_y) and not (region_width and region_height):
                 raise ValueError("region coordinates require region_width and region_height")
-            screenshot = live.screenshot_png(project_path)
+            try:
+                screenshot = live.screenshot_png(project_path)
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             template = Path(template_path).expanduser()
             if not template.is_absolute():
                 template = Path(project_path).expanduser() / template

@@ -36,7 +36,7 @@ def test_tool_definitions_cover_all_registered_tools_and_parameters() -> None:
 
     expected = set(TOOL_DEFINITIONS)
     assert set(registered) == expected
-    assert len(registered) == 56
+    assert len(registered) == 58
 
     for name, definition in TOOL_DEFINITIONS.items():
         tool = registered[name]
@@ -688,3 +688,18 @@ def test_home_text_names_the_home_an_omitted_home_resolves_to(monkeypatch, tmp_p
     home_text = tool_definitions._ISOLATION_PARAMETERS["home"]
     assert "otherwise the host HOME" not in home_text
     assert "`RENFORGE_ISOLATION`" in home_text
+
+
+def test_explain_variables_schema_accepts_null_an_array_or_nothing() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+
+    tools = asyncio.run(create_app().list_tools())
+    schema = next(tool.parameters for tool in tools if tool.name == "renforge_explain")
+    validator = Draft202012Validator(schema)
+
+    assert validator.is_valid({"project_path": "/tmp/game"})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": ["day"]})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": None})
+    assert not validator.is_valid({"project_path": "/tmp/game", "variables": [1]})

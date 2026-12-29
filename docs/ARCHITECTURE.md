@@ -6,7 +6,7 @@
 src/renforge/
   cli.py            # argparse entrypoint (inspect / serve / ui)
   server.py         # MCP app bootstrap + FastMCP/fallback; delegates tool registration
-  tool_definitions.py # canonical 54-tool public contract (names, schemas, annotations)
+  tool_definitions.py # canonical 58-tool public contract (names, schemas, annotations)
   tool_schema.py    # shared JSON Schema fragments used by the contract catalog
   tool_registration/
     registry.py     # backend-aware ToolRegistrar; clones wrappers before annotating
@@ -18,6 +18,9 @@ src/renforge/
     inspection.py   # screenshots, scene tree, measure
     scenarios.py    # run_scenario, autopilot
     content_build.py # assets, translations, builds, docs
+  interaction.py    # control ids, operations and observation classifier shared with the injected bridge
+  observe.py        # host decoding of delivered screenshots
+  compact.py        # compact public form of an observation
   bridge/           # in-game .rpy bridge, launcher, and client
   tools/
     live.py         # running-game control (launch, eval, screenshot, ...)
@@ -55,7 +58,7 @@ never mutates shared `__annotations__` or `__doc__`, then applies description,
 unknown names, parameter drift, duplicate registrations, and backends that
 cannot accept required metadata raise instead of shipping a partial catalog.
 
-The public 54-tool contract is snapshotted in
+The public 58-tool contract is snapshotted in
 `tests/snapshots/mcp_public_tool_contract.json`. Intentional API changes must
 update that file; accidental ones fail CI.
 
@@ -76,6 +79,14 @@ copy so each builtin read, and each top-level bridge import, uses a private
 the `builtins` module, so they survive `renpy.reload_script()` wiping the
 store. Names Ren'Py rebinds in the store on purpose (its revertable containers,
 `eval`, `str`, `open`, `print`, `input`) keep their store meaning.
+
+The bridge's source is split as the Live Editor's panels are:
+`bridge_payload()` appends `bridge/explain.rpy` (the `renforge_explain`
+handlers) to `bridge/bridge.rpy` as an `init 1 python:` block, which Ren'Py
+runs after the bridge's `init python:` block; it calls the bridge's helpers
+and adds its command to the bridge's handler table. The game still gets one
+injected bridge file, with one manifest entry, digest, and cleanup path, and
+the bridge runtime tests run the same two blocks in order.
 
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the
@@ -171,3 +182,63 @@ and validated parameters, then allows or denies them inside `_log_tool_call`
 before the live implementation runs. MCP `ToolAnnotations` remain static
 discovery hints; this layer is invocation-time enforcement. Defaults stay
 permissive (`RENFORGE_POLICY=off`). See [POLICY.md](POLICY.md).
+
+## Shared control contract and discovery
+
+`interaction.py` owns control IDs, role normalization, widget operation
+projection, dialogue/readout cleanup, observation classification, the
+observation guards, and frame-descriptor validation. It uses only the standard library and supports the Python runtime
+embedded in Ren'Py 8.0 onward. The host imports it normally.
+`bridge_payload()` embeds its exact source into the one owned bridge artifact
+and executes it in an ordinary module outside Ren'Py store/rollback. No
+installed RenForge package is required inside the engine, and games cannot
+overwrite the contract's builtin names. Bridge runtime tests execute this same
+assembled payload.
+
+The bridge collects controls once per request from engine focus records,
+supported widgets, and active screen menu entries across all runtime layers,
+in one bounded scene inventory. `renforge_list_ui_elements`, `hit_test`,
+`scene_tree`, `hover_element`, `get_ui_element_bounds`, and `list_choices`
+reuse those records. `click_at` is coordinate dispatch, not a reader of these
+records: it clicks through Ren'Py's own focus at the point, or, for a game
+displayable that decides hover while rendering, holds the pointer at that
+coordinate and clicks it shortly after. The collector assigns widget facts and IDs
+once, using named widgets from actual owning screen instances rather than
+another lookup by screen name. Menu actions are associated by identity and
+invoked in their owning screen context; captions provide displayed text rather
+than matching keys.
+
+`renforge_observe` reads the same records. The bridge returns raw records
+(controls, screens, dialogue, readout, key bindings, stability, lifecycle) and
+the host classifies them with `interaction.classify`, then `compact.py` drops
+defaults and repeats. Snapshots expose the launch `session_id`, the interaction
+generation, and an `observation_id` fingerprint of the actionable inventory,
+including concrete widget identity. `select_choice` and `click_element` reuse
+the observation: a semantic control runs its action in its screen once the
+interaction is stable, so clipped menu entries are selectable.
+`select_choice` takes the identities and refuses a stale session or a rebuilt
+screen; `click_element` takes only its `expected_frame_id` frame guard.
+
+Lifecycle classification reads engine main-menu context flags. A statement
+callback records root script returns only outside menus, replays, and init,
+with an empty return stack. Arrival at the engine menu confirms and latches the
+ending on the non-rollback bridge object and exposes its return location;
+start, load, warp, or replay clears it. The say callback records each line,
+repeats included, with its speaker's display name.
+
+Gameplay PNGs are bounded to 384 KiB by `util/images.py`, and `observe.py`
+decodes them. `frame_hash` hashes the exact delivered PNG; the `frame`
+descriptor's `frame_id` identifies the original engine capture and carries the
+session and pixel/logical dimensions. `click_at` validates that descriptor and
+converts delivered pixels directly to logical coordinates; no mutable
+last-screenshot cache or Pillow dependency is introduced in the SDK.
+
+A bounded walk of the completed Render graph joins `render_of` identities to
+logical geometry, composing reverse transforms, offsets, and clipping. Repeated
+placements retain render paths. Inspection neither runs displayable input nor
+calls displayable render methods. Alpha inspection rasterizes cached renders.
+Perspective or unavailable geometry remains explicit. Known focus/mask checks
+prove candidate click points; failing a center probe does not prove full
+coverage. Unhandled custom event implementations are reported as uncertain
+input regions; no game class names, action-field conventions, flags, or labels
+classify them.
