@@ -373,8 +373,18 @@ def _editor_screen_sources() -> list[Path]:
 
 
 def bridge_payload() -> bytes:
-    """The injected bridge script, its builtins and imports bound to private names (guard.py)."""
-    return guard_block(_BRIDGE_RESOURCE.read_text(encoding="utf-8")).encode("utf-8")
+    """The injected bridge script, its builtins and imports bound to private names (guard.py).
+
+    The bridge carries the host's ``renforge/interaction.py`` source in place
+    of its one ``"__RENFORGE_INTERACTION_SOURCE__"`` marker, so control ids,
+    roles and operations have one implementation on both sides.
+    """
+    source = (Path(__file__).parent.parent / "interaction.py").read_text(encoding="utf-8")
+    template = _BRIDGE_RESOURCE.read_text(encoding="utf-8")
+    marker = '"__RENFORGE_INTERACTION_SOURCE__"'
+    if template.count(marker) != 1:
+        raise ValueError("bridge must contain exactly one gameplay contract marker")
+    return guard_block(template.replace(marker, repr(source))).encode("utf-8")
 
 
 def _editor_payload() -> bytes:

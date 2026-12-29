@@ -490,6 +490,44 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={"project_path": "Project root of the running live session."},
     ),
+    "renforge_observe": ToolDefinition(
+        description=(
+            'Look at the running game: one compact snapshot of the current interaction. Read forward first. '
+            'dismiss: a line or pause the player clicks past; renforge_advance continues it. wait: a pause that '
+            'normally ends by itself (a hard pause with no delay does not); observe again. choose: the game waits for a decision; pick one of controls with '
+            'renforge_select_choice or renforge_click_element (by id). none: nothing known moves it on; check '
+            'omitted, keys, input_candidates, and the screenshot. dialogue is the current line (who, what). controls '
+            'are the gameplay buttons, choices, inputs, bars, and drags, each with its id, text, action, operations '
+            '(click, text, value, drop), and source (file:line). chrome is the game\'s interface (quick menu, and '
+            'buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes '
+            'controls only when nothing else moves the game on (a disclaimer\'s Continue). Buttons on screens kept '
+            'up across lines (kept_up, such as a phone or codex HUD) stay controls, but never stop a line from being '
+            'continued. keys lists the screens\' own key bindings ("Press SPACE to go on") with the binding and '
+            'its action. readout is other text on screen. stable=false (with unstable_reason transition, pause, or '
+            'not_ready) means the screen is still changing: observe again before acting on a control. label is the '
+            'label holding the running statement. seen=true means this line, menu, or hub already finished once '
+            'since launch, so the playthrough is going in circles. lifecycle.phase is playing, main_menu, ended, or '
+            'unknown; ended needs a confirmed root script return, so a main menu alone is not an ending. game_error '
+            'is set while Ren\'Py\'s exception screen is up. Pass interaction, session_id, and observation_id to '
+            'renforge_select_choice to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large '
+            '(frame_hash is its SHA-256; frame describes the capture, and renforge_click_at accepts it as '
+            'expected_frame_id). Fields that are empty or at their default are left out; renforge_list_ui_elements '
+            'gives every control\'s full record. Text tags are removed from dialogue and readout. input_candidates '
+            'are custom displayables that handle input themselves; their action is unknown. Without a running game '
+            'the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.'
+        ),
+        annotations=_ann(
+            readOnlyHint=True,
+            idempotentHint=True,
+            destructiveHint=False,
+            openWorldHint=False,
+        ),
+        parameters={
+            "project_path": "Project root of the running live session.",
+            "screenshot": "Attach the current PNG when true. The snapshot is still returned when false.",
+        },
+        parameter_schemas={"screenshot": {"type": "boolean"}},
+    ),
     "renforge_control": ToolDefinition(
         description=(
             "Run a runtime control action (`advance`, `rollback`, `toggle_skip`, `toggle_auto`, `toggle_afm`, `game_menu`, "
@@ -530,7 +568,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active live session.",
-            "text": "Text to inject as character-by-character text input.",
+            "text": "Text for the focused input. It replaces the input's current text (a prefilled name included).",
             "key": (
                 "Readable named key such as `enter`, `esc`, an arrow, `pageup`, `pagedown`, `backspace`, `delete`, `home`, "
                 "`end`, `space`, `tab`, or a function key."
@@ -635,8 +673,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_list_choices": ToolDefinition(
         description=(
-            "List on-screen menu choices with index and text ordering. Call before `renforge_select_choice` to pick valid entries "
-            "for the current menu state."
+            "List current engine menu entries across runtime layers, including entries clipped out of view. Use the returned "
+            "indices with renforge_select_choice; they retain legacy textual-control ordering and need not be contiguous. "
+            "Duplicate captions remain distinct; sensitivity is checked when selecting. Send the returned observation_id "
+            "with an index so the selection is refused as stale if the menu changed since this listing."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -649,7 +689,11 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_select_choice": ToolDefinition(
         description=(
             "Select a menu choice by case-insensitive text or zero-based index. Text matching prefers an exact match, then "
-            "uses the shortest case-insensitive substring match. Use list output first to avoid ambiguous partial text."
+            "a case-insensitive substring match; text that matches more than one choice is refused, so use the listed index. "
+            "A menu entry runs its own action (one clipped out of view included); another control is clicked. A disabled "
+            "or covered choice is refused. Passing interaction, session_id or observation_id from renforge_observe "
+            "refuses with `stale` when the game has moved on, or `unstable` while the screen is still changing; a "
+            "refusal then carries the current `observation`."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -660,7 +704,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         parameters={
             "project_path": "Project root of the running live session.",
             "text": "Visible text to match; preferred over index.",
-            "index": "Zero-based choice index fallback when text is omitted.",
+            "index": "Zero-based choice index from list output when text is omitted.",
+            "interaction": "Optional interaction generation from renforge_observe; rejects a stale selection.",
+            "session_id": "Optional session identity from renforge_observe.",
+            "observation_id": "Optional observation identity from renforge_observe.",
         },
         input_schema={
             "oneOf": [
@@ -677,7 +724,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_list_ui_elements": ToolDefinition(
         description=(
-            "List focusable UI elements with bounds and element metadata. Use this first for semantic interaction planning; "
+            "List supported controls and engine menu actions with canonical IDs, operations, and logical bounds when available. "
+            "Clipped menu actions are listed with `semantic=true` and no bounds; click_element and select_choice run their "
+            "action, and hover refuses them with `UI element has no pointer target`. Use this first for semantic interaction planning; "
             "it is narrower than a full scene readout and aligned to click/hover workflows."
         ),
         annotations=_ann(
@@ -695,8 +744,14 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_click_element": ToolDefinition(
         description=(
-            "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and "
-            "returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback."
+            "Click a semantic UI element by text/id/screen (preferred); ids from renforge_list_ui_elements and "
+            "renforge_observe both work. A menu entry or other semantic control runs its action (`via=action`) once the "
+            "screen is settled, else the refusal `unstable` carries the current `observation`. Any other control is "
+            "clicked through the pointer, which falls back safely through fresh frame guards and returns focus hints when "
+            "another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit "
+            "a widget the control list does not hold). A control listed as covered or not clickable is refused with "
+            "`UI element has no eligible click`, and one with neither an action nor a point with `UI element has no "
+            "pointer target`. Use `renforge_click_at` only as coordinate fallback."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -719,7 +774,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_hover_element": ToolDefinition(
         description=(
             "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states "
-            "or tooltips."
+            "or tooltips. Refused with `UI element has no eligible click` when other controls take every point of it "
+            "(`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer)."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -827,7 +883,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Project root with active live session.",
             "x": "Horizontal coordinate in selected coordinate space.",
             "y": "Vertical coordinate in selected coordinate space.",
-            "expected_frame_id": "Frame id that must match for safety checks.",
+            "expected_frame_id": (
+                "Source frame id, or the complete `frame` descriptor of a renforge_observe snapshot. A descriptor "
+                "maps the delivered screenshot's pixels and guards the session, frame and dimensions."
+            ),
             "expected_state": "Optional expected runtime state dictionary before click.",
             "coordinate_space": "`logical` (default) or `screenshot` coordinates.",
         },
@@ -1023,7 +1082,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_hit_test": ToolDefinition(
         description=(
             "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb "
-            "events, and prefer semantic selectors once ambiguity is resolved."
+            "events, and prefer semantic selectors once ambiguity is resolved. `topmost` is null with "
+            "`unlisted_receiver=true` when the engine hit a widget the control list does not hold."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -1041,8 +1101,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_scene_tree": ToolDefinition(
         description=(
-            "Read the full scene graph (logical scene data). Unlike `renforge_list_ui_elements` this is broad and includes non-"
-            "focusable nodes, so use it for full-tree inspection when semantic selectors are ambiguous. `save_as` or "
+            "Inspect a bounded scene inventory with completed-frame logical geometry where established. Beyond "
+            "renforge_list_ui_elements it includes non-focusable nodes and uncertain custom input. Use this when "
+            "semantic selectors are ambiguous. `save_as` or "
             "`diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both "
             "options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an "
             "overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` "

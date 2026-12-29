@@ -22,6 +22,15 @@ runs. Denied calls return a structured `POLICY_DENIED` payload and never reach
 | `malformed` | Parameters do not identify a known operation | Always denied in enforce mode |
 | `unmanaged` | Tools outside this model | Allowed (compatibility) |
 
+The classes describe RenForge's own operations, not what a game's buttons do.
+A scenario `click` / `select_choice` step is `mutating`; a standalone
+`renforge_click_element` or `renforge_select_choice` call is outside this
+model (`unmanaged`). Either way it runs the game's own action for that
+control: a button whose action loads a save, quits or returns to the main
+menu does that too. This holds for a
+menu entry clipped out of view, which `click_element` and `select_choice` run
+from its action list. Enforcement does not sandbox game-defined actions.
+
 Covered tools:
 
 - `renforge_control` — classified by `action`
@@ -29,6 +38,7 @@ Covered tools:
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
+- `renforge_observe` — always `observational`
 
 ## Authorization
 

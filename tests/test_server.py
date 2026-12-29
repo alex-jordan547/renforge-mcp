@@ -70,6 +70,7 @@ EXPECTED_TOOLS = {
     "renforge_inspect_screen",
     "renforge_game_state_compact",
     "renforge_advance",
+    "renforge_observe",
     "renforge_control",
     "renforge_send_input",
     "renforge_saves",
@@ -248,7 +249,7 @@ def test_create_app_registers_expected_tools() -> None:
 
     tools = asyncio.run(app.list_tools())
     names = {tool.name for tool in tools if tool.name.startswith("renforge_")}
-    assert len(EXPECTED_TOOLS) == 56
+    assert len(EXPECTED_TOOLS) == 57
     assert EXPECTED_TOOLS == set(TOOL_DEFINITIONS) == names
     instructions = getattr(app, "instructions", "") or ""
     assert "renforge_info" in instructions or not hasattr(app, "instructions")
@@ -2123,3 +2124,44 @@ def test_relaunch_tools_keep_this_servers_isolation_for_a_dashboard(tmp_path, mo
     assert seen["dashboard"] == {
         "savedir": "temporary", "home": "temporary", "persistent": "empty", "preferences": "empty"
     }
+
+
+def test_screenshot_tools_without_a_running_game_return_the_code(tmp_path) -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    image_module = pytest.importorskip("PIL.Image", reason="Pillow not installed")
+    from fastmcp import Client
+
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    image_module.new("RGB", (8, 8), "black").save(tmp_path / "before.png")
+
+    async def _call():
+        async with Client(create_app()) as client:
+            shot = await client.call_tool("renforge_screenshot", {"project_path": str(tmp_path)})
+            diff = await client.call_tool(
+                "renforge_diff_screenshots", {"project_path": str(tmp_path), "before_path": "before.png"})
+            capture = await client.call_tool(
+                "renforge_capture_screenshot", {"project_path": str(tmp_path), "name": "shot"})
+            found = await client.call_tool(
+                "renforge_find_image_on_screen", {"project_path": str(tmp_path), "template_path": "before.png"})
+            return shot, diff, capture, found
+
+    for result in asyncio.run(_call()):
+        payload = json.loads(next(b.text for b in result.content if b.type == "text"))
+        assert payload["ok"] is False
+        assert payload.get("code") == "NO_RUNNING_GAME", payload
+        assert "renforge_launch" in payload["error"]
+
+
+@pytest.mark.parametrize("guard,sent", [("", None), ({}, {}), ("ab" * 32, "ab" * 32)])
+def test_click_at_tool_turns_only_the_default_guard_into_no_guard(tmp_path, monkeypatch, guard, sent):
+    """An empty object is a guard the bridge refuses, not an unguarded click."""
+    from renforge.tools import live
+
+    calls = []
+    monkeypatch.setattr(live, "click_at", lambda *args, **kwargs: calls.append(kwargs) or {"ok": True})
+    app = _ToolRegistry()
+    _register_tools(app)
+    app.tools["renforge_click_at"](str(tmp_path), 1, 2, expected_frame_id=guard)
+    assert calls[-1]["expected_frame_id"] == sent
+    assert (calls[-1]["expected_frame_id"] is None) == (sent is None)
