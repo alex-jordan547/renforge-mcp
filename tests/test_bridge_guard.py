@@ -56,6 +56,71 @@ def test_injected_scripts_read_no_name_a_game_can_shadow():
                     assert name not in reads
 
 
+def _module_bindings(tree):
+    """Names ``tree`` binds at module scope: not inside a function, class or comprehension.
+
+    A ``global`` statement anywhere binds its names at module scope too.
+    """
+    import ast
+
+    names = set()
+
+    def visit(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(child.name)
+                continue
+            if isinstance(child, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                continue
+            if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load):
+                names.add(child.id)
+            elif isinstance(child, ast.alias):
+                names.add(child.asname or child.name.split(".", 1)[0])
+            elif isinstance(child, ast.ExceptHandler) and child.name:
+                names.add(child.name)
+            visit(child)
+
+    visit(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            names.update(node.names)
+    return names
+
+
+def _undefined_globals(body):
+    """Global names ``body`` reads that it never binds at module scope and builtins lack."""
+    import ast
+    import builtins
+
+    defined = {"renpy", "__builtins__"} | _module_bindings(ast.parse(body))
+    reads = _global_reads(compile(body, "block", "exec"))
+    # guard.py binds each builtin it rewrites as `_rfb_<name>` on the builtins module.
+    return {name for name in reads - defined
+            if not hasattr(builtins, name)
+            and not (name.startswith("_rfb_") and hasattr(builtins, name[len("_rfb_"):]))}
+
+
+def test_the_bridge_reads_no_global_it_does_not_define():
+    """A missing helper would fail only when a game reaches the code that calls it."""
+    for _line, body in _blocks(bridge_payload().decode("utf-8")):
+        assert _undefined_globals(body) == set()
+
+
+def test_a_local_assignment_does_not_define_a_global():
+    body = textwrap.dedent("""
+        def first():
+            candidate_point = 1
+            return candidate_point
+
+        def second():
+            return candidate_point
+    """)
+    assert _undefined_globals(body) == {"candidate_point"}
+    assert _undefined_globals("candidate_point = 0\n" + body) == set()
+    assert _undefined_globals("def setup():\n    global candidate_point\n    candidate_point = 0\n" + body) == set()
+    assert _undefined_globals("rows = [point for point in ()]\nlast = point\n") == {"point"}
+
+
 def test_renpy_own_store_names_are_left_to_the_store():
     """Ren'Py's minstore rebinds these; its eval returns revertable lists the bridge serialises."""
     for name in ("list", "dict", "set", "object", "range", "sorted", "eval", "str", "open", "print", "input"):

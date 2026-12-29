@@ -1,4 +1,79 @@
 {
+  "renforge_act": {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "The one play step: act on a control, a key, or nothing, then continue to the next decision. Pass observation_id from the renforge_observe (or previous renforge_act) snapshot you decided on; acting on a control in a changed game refuses with error=stale and returns the current observation, while continuing (no id) proceeds from the current state. id is a control or chrome id from that snapshot (an id it does not list is refused with error=missing and the current observation), or key/<name> for a physical key (a-z, up, down, left, right, escape, return, space, tab; the observation's keys say which ones a screen binds). value is the control's input: text for an input field (submitted with Enter), a number for a bar, {x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from the observed state: narration and pauses are skipped, and a line that only has optional buttons beside it is clicked past as a reader would. After the input the game progresses with bounded native skip (preferences restored) until a choice, input, custom screen, ending, a line already passed in this call (stop=loop), or the time budget; it never selects a control on its own. Buttons on screens kept up across lines (a phone or codex HUD) do not stop a clickable line. Returns ok, action_outcome (succeeded, refused, unknown, or none), the next compact observation, observation_status, and progress (stop, steps, crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue (a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; main_menu is a menu without ending evidence; error means the game raised an exception (observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own progression check failed (the top-level ok is the action). Never repeat a successful or uncertain action only because the follow-up observation failed. Without a running game the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Control id from that snapshot (from controls or chrome; a chrome id can open menus, save, load, or quit like the game's own buttons), or key/<name>. Omit to just continue."
+        },
+        "observation_id": {
+          "description": "observation_id of the snapshot this action was chosen from.",
+          "type": "string"
+        },
+        "project_path": {
+          "description": "Project root of the running live session.",
+          "type": "string"
+        },
+        "screenshot": {
+          "default": true,
+          "description": "Attach a size-bounded PNG of the resulting observation (default true).",
+          "type": "boolean"
+        },
+        "timeout": {
+          "default": 30.0,
+          "description": "Budget in seconds for the action and progression, from 0.1 to 120 (default 30).",
+          "maximum": 120,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Input for the control: text, a number, {x, y}, a drop target id, or true/false for a key."
+        }
+      },
+      "required": [
+        "project_path",
+        "observation_id"
+      ],
+      "type": "object"
+    }
+  },
   "renforge_advance": {
     "annotations": {
       "destructiveHint": true,
@@ -196,9 +271,17 @@
           "type": "string"
         },
         "expected_frame_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
           "default": "",
-          "description": "Frame id that must match for safety checks.",
-          "type": "string"
+          "description": "Source frame id, or the complete `frame` descriptor of a renforge_observe snapshot. A descriptor maps the delivered screenshot's pixels and guards the session, frame and dimensions."
         },
         "expected_state": {
           "anyOf": [
@@ -241,7 +324,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback.",
+    "description": "Click a semantic UI element by text/id/screen (preferred); ids from renforge_list_ui_elements and renforge_observe both work. A menu entry or other semantic control runs its action (`via=action`) once the screen is settled, else the refusal `unstable` carries the current `observation`. Any other control is clicked through the pointer, which falls back safely through fresh frame guards and returns focus hints when another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold). A control listed as covered or not clickable is refused with `UI element has no eligible click`, and one with neither an action nor a point with `UI element has no pointer target`. Use `renforge_click_at` only as coordinate fallback.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1107,7 +1190,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb events, and prefer semantic selectors once ambiguity is resolved.",
+    "description": "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb events, and prefer semantic selectors once ambiguity is resolved. `topmost` is null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1148,7 +1231,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips.",
+    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no eligible click` when other controls take every point of it (`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer).",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1531,7 +1614,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List on-screen menu choices with index and text ordering. Call before `renforge_select_choice` to pick valid entries for the current menu state.",
+    "description": "List current engine menu entries across runtime layers, including entries clipped out of view. Use the returned indices with renforge_select_choice; they retain legacy textual-control ordering and need not be contiguous. Duplicate captions remain distinct; sensitivity is checked when selecting. Send the returned observation_id with an index so the selection is refused as stale if the menu changed since this listing.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1567,7 +1650,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List focusable UI elements with bounds and element metadata. Use this first for semantic interaction planning; it is narrower than a full scene readout and aligned to click/hover workflows.",
+    "description": "List supported controls and engine menu actions with canonical IDs, operations, and logical bounds when available. Clipped menu actions are listed with `semantic=true` and no bounds; click_element and select_choice run their action, and hover refuses them with `UI element has no pointer target`. Use this first for semantic interaction planning; it is narrower than a full scene readout and aligned to click/hover workflows.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1705,6 +1788,33 @@
           "default": "stable",
           "description": "Runtime version used for the fresh launch.",
           "type": "string"
+        }
+      },
+      "required": [
+        "project_path"
+      ],
+      "type": "object"
+    }
+  },
+  "renforge_observe": {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Look at the running game: one compact snapshot of the current interaction. Read forward first. dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause that normally ends by itself; act with no id waits it out (a hard pause with no delay does not end by itself). choose: the game waits for a decision; act on one of controls (or a key from keys). none: nothing known moves it on; check omitted, keys, input_candidates, and the screenshot. dialogue is the current line (who, what). controls are the gameplay buttons, choices, inputs, bars, and drags, each with the id to pass to renforge_act, its text, action, operations (click, text, value, drop), and source (file:line). chrome is the game's interface (quick menu, and buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes controls only when nothing else moves the game on (a disclaimer's Continue). Buttons on screens kept up across lines (kept_up, such as a phone or codex HUD) stay controls, but never stop a line from being continued. keys lists the screens' own key bindings (\"Press SPACE to go on\") with the binding, its action, and the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason transition, pause, or not_ready) means the screen is still changing: observe again before acting on a control. label is the label holding the running statement. seen=true means this line, menu, or hub already finished once since launch, so the playthrough is going in circles. lifecycle.phase is playing, main_menu, ended, or unknown; ended needs a confirmed root script return, so a main menu alone is not an ending. game_error is set while Ren'Py's exception screen is up. Pass observation_id to renforge_act (or interaction, session_id, and observation_id to renforge_select_choice) to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large (frame_hash is its SHA-256; frame describes the capture, and renforge_click_at accepts it as expected_frame_id). Fields that are empty or at their default are left out; renforge_list_ui_elements gives every control's full record. Text tags are removed from dialogue and readout. input_candidates are custom displayables that handle input themselves; their action is unknown. Without a running game the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "project_path": {
+          "description": "Project root of the running live session.",
+          "type": "string"
+        },
+        "screenshot": {
+          "default": true,
+          "description": "Attach the current PNG when true. The snapshot is still returned when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3319,7 +3429,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Read the full scene graph (logical scene data). Unlike `renforge_list_ui_elements` this is broad and includes non-focusable nodes, so use it for full-tree inspection when semantic selectors are ambiguous. `save_as` or `diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` (minus integer padding and margins) and the child text's own absolute maximum; the unwrapped width and the wrapped height are compared with that inner box. `overflow` is true only when the wrapped height exceeds the inner height (actual vertical clipping); horizontal wrapping is reported in `overflow_axes.x` and `wrapped.x`, not as overflow. `overflow_px` is the vertical clip amount. A y verdict requires an absolute x maximum to know the wrap width; a y-only request is unavailable. An x-only result is `complete: false` with `unmeasured_axes: [\"y\"]` and null `overflow`/`overflow_px`. Relative maximums are recorded but not compared, and vertical text is not measured. When no absolute maximum is declared the verdict is `available: false` with a reason.",
+    "description": "Inspect a bounded scene inventory with completed-frame logical geometry where established. Beyond renforge_list_ui_elements it includes non-focusable nodes and uncertain custom input. Use this when semantic selectors are ambiguous. `save_as` or `diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` (minus integer padding and margins) and the child text's own absolute maximum; the unwrapped width and the wrapped height are compared with that inner box. `overflow` is true only when the wrapped height exceeds the inner height (actual vertical clipping); horizontal wrapping is reported in `overflow_axes.x` and `wrapped.x`, not as overflow. `overflow_px` is the vertical clip amount. A y verdict requires an absolute x maximum to know the wrap width; a y-only request is unavailable. An x-only result is `complete: false` with `unmeasured_axes: [\"y\"]` and null `overflow`/`overflow_px`. Relative maximums are recorded but not compared, and vertical text is not measured. When no absolute maximum is declared the verdict is `available: false` with a reason.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -3581,7 +3691,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Select a menu choice by case-insensitive text or zero-based index. Text matching prefers an exact match, then uses the shortest case-insensitive substring match. Use list output first to avoid ambiguous partial text.",
+    "description": "Select a menu choice by case-insensitive text or zero-based index. Text matching prefers an exact match, then a case-insensitive substring match; text that matches more than one choice is refused, so use the listed index. A menu entry runs its own action (one clipped out of view included); another control is clicked. A disabled or covered choice is refused. Passing interaction, session_id or observation_id from renforge_observe refuses with `stale` when the game has moved on, or `unstable` while the screen is still changing; a refusal then carries the current `observation`.",
     "parameters": {
       "additionalProperties": false,
       "oneOf": [
@@ -3639,11 +3749,47 @@
             }
           ],
           "default": null,
-          "description": "Zero-based choice index fallback when text is omitted."
+          "description": "Zero-based choice index from list output when text is omitted."
+        },
+        "interaction": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional interaction generation from renforge_observe; rejects a stale selection."
+        },
+        "observation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional observation identity from renforge_observe."
         },
         "project_path": {
           "description": "Project root of the running live session.",
           "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional session identity from renforge_observe."
         },
         "text": {
           "anyOf": [
@@ -3825,7 +3971,7 @@
             }
           ],
           "default": null,
-          "description": "Text to inject as character-by-character text input."
+          "description": "Text for the focused input. It replaces the input's current text (a prefilled name included)."
         }
       },
       "required": [

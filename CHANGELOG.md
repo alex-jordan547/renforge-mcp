@@ -7,10 +7,176 @@ versioning.
 
 ### Added
 
+- `renforge_list_ui_elements` also lists controls outside Ren'Py's focus list:
+  inputs, bars, viewports, drags, buttons a modal screen hides, a game's own
+  displayables that hold Ren'Py actions, `key "mousedown_1"` bindings, and menu
+  entries clipped out of view (`semantic: true`, `bounds: null` with a
+  `bounds_reason`). Each element gains `control_id` (a canonical
+  `screen/...` id that the UI-element tools also accept), `operations`,
+  `source` (`file:line`), `occurrences`, and `click_point` when a click point is
+  proven. Existing element ids keep their form. A drawn button with no action
+  is listed with `enabled: false`.
+- `renforge_scene_tree` reports `input_candidates`: custom displayables that
+  handle input themselves, with no inferred action. Controls beyond the
+  collector's cap of 400 are counted in `omitted.by_reason.max_controls`, and
+  menu entries past it in `omitted.by_reason.max_menu_entries`, with
+  `truncated: true`; items past the cap that cannot be read are counted in
+  `max_menu_entries_unread` instead of stopping the scan.
+- `renforge_observe` returns one compact snapshot of the current interaction:
+  `session_id`, `interaction`, `observation_id`, stability, dialogue,
+  statement and label, `seen`, screens, controls, chrome, readout, key
+  bindings, input candidates, `omitted` discovery limits, lifecycle and
+  ending evidence, `game_error`, `forward` (`dismiss`, `wait`, `choose` or
+  `none`), and an optional PNG (at most 384 KiB) with its `frame` descriptor;
+  a requested PNG that cannot be captured is an error.
+- `renforge_select_choice` accepts `interaction`, `session_id` and
+  `observation_id` from `renforge_observe`, and refuses a choice on a changed
+  game (`stale`) or an unsettled screen (`unstable`).
+- `renforge_select_choice` and `renforge_click_element` reply early with
+  `{"ok": true, "nested_interaction": true, "command", "note"}` when the action
+  opens a nested interaction (a menu screen outside the game menu), with the
+  caller's `interaction_id` when one was sent; observe to see it. When the
+  action ends, a `nested_action.ended` event (`command`, `ok`, `error`) says
+  how; a failure, raised or returned, is also a `bridge.error` event for
+  `renforge_get_errors`.
+- `renforge_poll_events` reports an `ending` event (`reason:
+  "script_return"`) once a root script return reaches the main menu, and a
+  `bridge.error` event (`where`, `error` cut to 300 characters), which
+  `renforge_get_errors` also returns, when the bridge faults in its
+  per-interaction callback; the fault no longer reaches the game, and a fault
+  repeated on the following interactions is reported once (again if it
+  returns after a clean interaction). A fault while stamping
+  screens no longer hides an ending.
+- `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
+  `expected_frame_id`: screenshot coordinates then refer to the delivered,
+  possibly scaled, image, and a descriptor from another session, of another
+  capture size, or missing a field is refused. A descriptor is matched by its
+  `frame_id` alone, never by a `sha256` added to it.
+- `renforge_act(project_path, observation_id, id, value, screenshot, timeout)`
+  acts on one control from an observation (with a `value`: text, a number,
+  `{x, y}` for a viewport, or a drop target id), presses a `key/<name>`, or
+  just continues, then progresses with bounded native skip to the next
+  decision. It returns `action_outcome` (`succeeded`, `refused`, `unknown` or
+  `none`), the next observation with `observation_status`, and `progress` with
+  `stop` (`choose`, `none`, `unsupported`, `loop`, `end`, `main_menu`,
+  `error`, `timeout`, `max_steps`, `exited`, `crash`, `transport_error`,
+  `bridge_error` or `cancelled`), `steps`,
+  `ending`, and `crossed`, the labels and lines passed (`seen: true` on
+  repeats). Refusals: `stale`, `unstable`, `missing`, `disabled`, `covered`,
+  `value_required`, `text_required`, `unsupported`, `unsupported_input`,
+  `key_or_control`, `no_pointer_target`, and an unknown key. A request that
+  times out while the game is busy is asked again while the budget remains.
+  A requested screenshot the bridge does not capture leaves the settled text
+  observation with `observation_status: "bridge_error"`.
+- Bridge commands `act`, `progression` (start, poll or stop a leased native
+  skip) and `dismiss_if` (dismiss only while a given line is still current).
+- The bridge's `observe` reply carries a running progression's
+  `progression` record, and each key binding in an observation's `keys` names
+  the `key/<name>` that `renforge_act` sends to fire it (`act`).
+- `RENFORGE_VSYNC=on` keeps vsync for launched games, and
+  `RENFORGE_TRANSITIONS=on` keeps transitions in sessions with isolated
+  preferences.
+
 ### Changed
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- Launched games run with vsync off unless `RENFORGE_VSYNC=on` or
+  `RENPY_GL_VSYNC` is set, and sessions with isolated preferences start with
+  transitions off. The launch default never changes the player's own
+  preferences.
+- While `renforge_act` progresses, the game's skip preferences, text speed,
+  transitions, and `config.skip_delay` (set to 0) are changed and restored
+  when it stops, including when the game quits, reloads, or raises an
+  exception. The end of `renforge_act`'s own skipping is not reported as a
+  `skip.stopped` event. A fault in the bridge's own progression check ends
+  the progression with stop `error`, `progress.ok: false` and the fault text
+  in `progress.error` (cut to 300 characters), restored the same way, instead
+  of reaching the game's error screen; the top-level `ok` is the action's.
+- `renforge_observe`'s `forward` hints point at `renforge_act`: no `id` for
+  `dismiss` and `wait`, a control `id` or key for `choose`.
+- `renforge_poll_events` replies carry `oldest_cursor` and `truncated`, which
+  is true when events after `since` already left the bounded buffer. Say
+  events carry `say_id` and `seen`.
+- The UI tools share one control collector built from Ren'Py's own render and
+  focus data. Bounds come from the completed frame, with transforms and
+  clipping; `covered` and `clickable` follow the engine's own hit test,
+  including modal screens and focus-masked buttons (a masked button's bounds
+  are the region a click reaches).
+- `renforge_hit_test` names what the engine's hit test reaches: `topmost` is
+  null when the point hits nothing, and null with `unlisted_receiver: true`
+  when the engine hit a widget the control list does not hold.
+- `renforge_hover_element` moves to the point a click would use, and refuses a
+  control other controls cover with `UI element has no eligible click` (or
+  `UI element has no pointer target`).
+- `renforge_get_ui_element_bounds` reports `painted_bounds_source:
+  "completed-render-alpha"` (was `rendered-alpha`).
+- `renforge_list_choices` lists the entries of the active Ren'Py menu on any
+  screen and layer, entries clipped out of view and disabled ones included,
+  rather than controls on a screen named `choice`. Only items Ren'Py's own
+  menu built count, so a game screen with `items` of its own (an inventory)
+  is no menu. Duplicate captions stay distinct.
+- `renforge_select_choice` and `renforge_click_element` run a menu entry's or
+  key binding's action (`via: "action"`) instead of moving the pointer, so
+  clipped entries can be chosen; before running an action on an unsettled
+  screen they refuse with `unstable` and the current `observation`. A pointer
+  click is not held back on an unsettled screen, except by
+  `renforge_select_choice` when the caller passes `interaction`, `session_id`
+  or `observation_id`. A control with neither an action to run nor a point to
+  click is refused with `UI element has no pointer target`, and
+  `renforge_hover_element` refuses one with no bounds either.
+  `renforge_click_element` names the control's `action` when it runs one, and
+  a quick save, quick load or rollback run this way emits its business event
+  as a pointer click does, so `wait_for_effect` resolves. A pointer click
+  emits it once the press is delivered, if the point still holds a control
+  with that action; a waiting click without an `interaction_id` gets its own,
+  and only an event carrying the click's id ends the wait. A click whose
+  effect never arrives still replies `ok: true`, with
+  `effect_wait.error: "effect_timeout"` and no `effect`.
+- `renforge_click_element` clicks a control's proven `click_point` when it
+  has one.
+- `renforge_select_choice` reports refusals as `ok: false` with an `error`
+  (`stale`, `unstable`, `ambiguous choice; provide its listed index` with the
+  `matches`, `disabled`, `covered`, `no pointer target`) rather than failing;
+  `stale` and `unstable` carry the current `observation`. Text sent with its
+  listed `index` picks that entry among entries with the same caption.
+- `renforge_list_choices` returns the `observation_id` of the frame it listed
+  the choices from, to send with a listed index to `renforge_select_choice`.
+- A guarded `renforge_select_choice`, or a `renforge_click_at` with a `frame`
+  descriptor in either guard field, sent to a game whose bridge predates those guards (a process
+  `renforge_launch` reused) is refused with `GUARD_UNSUPPORTED` before it
+  reaches the game; the bridge's `ping` names the guards it checks.
+- `renforge_click_element` refuses a control listed as `covered` or with
+  `clickable: false` with `UI element has no eligible click` instead of
+  clicking through to whatever is on top, and returns `unlisted_receiver:
+  true` when the engine hit a widget the control list does not hold.
+- Live tools called without a running game return `code: "NO_RUNNING_GAME"`
+  (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
+- Say events carry the speaker's display name as `who` (for `extend`, the
+  speaker it continues), and a line shown twice is recorded twice.
+- Autopilot selects a menu entry by its caption, and by its listed index
+  when the caption repeats, so entries that share a caption are both
+  explored. A caption that another listed control (not a menu entry) shares
+  is refused as ambiguous and then selected by its index. An index always
+  goes with the `observation_id` of the frame the menu was listed from (now
+  in the bridge's `list_menu_choices` reply), so an index a vanished control
+  shifted is refused as stale instead of selecting another control; autopilot
+  then lists the menu again and retries, up to three attempts. A retry
+  compares captions only: a changed caption ends the retries, but an action
+  changed behind an unchanged caption is not detected. It ends a run whose
+  menu choice is refused, or whose menu changed meanwhile, and reports it in
+  `choice_errors`.
+- `renforge_send_input` text replaces the focused input's text (a prefilled
+  name included) and applies its allow/exclude/length filters; the reply
+  carries `replaced: true`, and `text=""` clears the input. Text the input
+  refuses returns `text_rejected`, and an error raised by the input's value or
+  callback is returned, leaving the input's text as it was.
+- `renforge_click_at` accepts fractional coordinates, and a point outside the
+  screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
+  and `renforge_send_input` scroll) returns `point is outside the screenshot`.
+  A click on a game displayable that decides hover while rendering is
+  delivered after the pointer has rested on it for 0.1 seconds, and the reply
+  comes after the click.
 
 ### Fixed
 

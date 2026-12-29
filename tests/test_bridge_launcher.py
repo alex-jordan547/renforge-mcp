@@ -159,6 +159,89 @@ def _write_bridge_info(
         os.chmod(info_path, 0o600)
 
 
+@pytest.mark.parametrize(
+    ("savedir", "host_env", "transitions", "vsync"),
+    [
+        # Isolated preferences: transitions off; vsync off for every launch.
+        ("temporary", {}, "off", "0"),
+        ("temporary", {"RENFORGE_TRANSITIONS": "on", "RENFORGE_VSYNC": "on"}, None, None),
+        # An explicit RENPY_GL_VSYNC always wins.
+        ("temporary", {"RENPY_GL_VSYNC": "1"}, "off", "1"),
+        # The player's own preferences are never changed, even by an inherited value.
+        (None, {"RENFORGE_BRIDGE_TRANSITIONS": "off"}, None, "0"),
+    ],
+)
+def test_launch_turns_vsync_off_and_transitions_off_only_with_isolated_preferences(
+    monkeypatch, tmp_path: Path, savedir, host_env, transitions, vsync
+) -> None:
+    monkeypatch.setenv("DISPLAY", ":0")
+    for name in ("RENFORGE_TRANSITIONS", "RENFORGE_VSYNC", "RENPY_GL_VSYNC", "RENFORGE_BRIDGE_TRANSITIONS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in host_env.items():
+        monkeypatch.setenv(name, value)
+    project, sdk, project_root = _make_project(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_popen(command, env=None, stdout=None, stderr=None, start_new_session=False):
+        captured["env"] = env
+        _write_bridge_info(project_root, env)
+        return _FakeProcess()
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
+
+    session = launch_with_bridge(sdk, project, savedir=savedir)
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env.get("RENFORGE_BRIDGE_TRANSITIONS") == transitions
+    assert env.get("RENPY_GL_VSYNC") == vsync
+    session.close(timeout=0.1)
+
+
+@pytest.mark.parametrize(("preferences", "transitions"), [("empty", "off"), ("existing", None)])
+def test_transitions_go_off_with_the_host_home_only_when_preferences_are_fresh(
+    monkeypatch, tmp_path: Path, preferences, transitions
+) -> None:
+    """``savedir=temporary`` with the host HOME: preferences live in the session's savedir.
+
+    Ren'Py keeps preferences in ``persistent._preferences`` and writes the
+    persistent file only to the registered save locations, which the session
+    init payload pins to the temporary savedir. Fresh (``empty``) preferences
+    there are not the player's, so transitions may go off; ``existing`` ones
+    start as the player's, so they stay untouched.
+    """
+    monkeypatch.setenv("DISPLAY", ":0")
+    host_home = tmp_path / "host-home"
+    host_home.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    for name in ("RENFORGE_TRANSITIONS", "RENFORGE_BRIDGE_TRANSITIONS"):
+        monkeypatch.delenv(name, raising=False)
+    project, sdk, project_root = _make_project(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_popen(command, env=None, stdout=None, stderr=None, start_new_session=False):
+        captured["env"] = env
+        _write_bridge_info(project_root, env)
+        return _FakeProcess()
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
+
+    session = launch_with_bridge(
+        sdk, project, savedir="temporary", home="existing", persistent=preferences, preferences=preferences
+    )
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env.get("RENFORGE_BRIDGE_TRANSITIONS") == transitions
+    # The host HOME is exposed, but every place Ren'Py writes preferences is not under it.
+    assert Path(env["HOME"]) == host_home
+    savedir = Path(env["RENFORGE_SAVEDIR"])
+    assert Path(env["RENPY_PATH_TO_SAVES"]) == savedir
+    assert Path(env["RENPY_MULTIPERSISTENT"]).is_relative_to(savedir)
+    assert not savedir.is_relative_to(host_home)
+    session.close(timeout=0.1)
+
+
 @pytest.mark.parametrize("warp", [None, "game/script.rpy:123"])
 def test_launch_with_bridge_builds_run_command(monkeypatch, tmp_path: Path, warp: str | None) -> None:
     monkeypatch.setenv("DISPLAY", ":0")

@@ -531,9 +531,10 @@ def test_bridge_info_rejects_require_ready_on_starting(tmp_path: Path) -> None:
     root = _control_project(tmp_path)
     write_starting_bridge_info(root, session_id=_session_id(), token=_token())
 
-    with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$") as excinfo:
+    with pytest.raises(BridgeProtocolError, match="^the game is still starting") as excinfo:
         read_bridge_info(root, require_ready=True)
     assert "token" not in str(excinfo.value)
+    assert excinfo.value.code == "GAME_STARTING"
 
 
 def test_bridge_info_rejects_expected_session_mismatch(tmp_path: Path) -> None:
@@ -655,9 +656,10 @@ def test_from_project_rejects_starting_bridge_info(tmp_path: Path) -> None:
     root = _control_project(tmp_path)
     write_starting_bridge_info(root, session_id=_session_id(), token=_token())
 
-    with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$") as excinfo:
+    with pytest.raises(BridgeProtocolError, match="^the game is still starting") as excinfo:
         BridgeClient.from_project(root)
     assert "token" not in str(excinfo.value)
+    assert excinfo.value.code == "GAME_STARTING"
 
 
 def test_from_project_ignores_legacy_bridge_json(tmp_path: Path) -> None:
@@ -678,7 +680,7 @@ def test_from_project_ignores_legacy_bridge_json(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$") as excinfo:
+    with pytest.raises(BridgeProtocolError, match="^no game is running for this project") as excinfo:
         BridgeClient.from_project(root)
     assert "legacy-token" not in str(excinfo.value)
     assert "12345" not in str(excinfo.value)
@@ -707,3 +709,173 @@ def test_from_project_rejects_non_int_version_types(tmp_path: Path) -> None:
         _write_ready_bridge_info(root, protocol_version=bad_version)
         with pytest.raises(BridgeProtocolError, match="^bridge metadata failed validation$"):
             BridgeClient.from_project(root)
+
+
+def test_from_project_without_a_launch_says_to_launch(tmp_path: Path) -> None:
+    """A project never launched (no control directory) or stopped (no bridge.json)."""
+    from renforge.bridge.client import BridgeNotRunningError
+    from renforge.bridge.control import ensure_control_dir
+
+    root = _control_project(tmp_path)
+    with pytest.raises(BridgeNotRunningError, match="renforge_launch") as excinfo:
+        BridgeClient.from_project(root)
+    assert excinfo.value.code == "NO_RUNNING_GAME"
+
+    ensure_control_dir(root)
+    with pytest.raises(BridgeNotRunningError) as excinfo:
+        BridgeClient.from_project(root)
+    assert excinfo.value.code == "NO_RUNNING_GAME"
+
+
+def test_bridge_client_dismiss_if_sends_the_pause_opt_in_only_when_asked():
+    token = "dismiss-token"
+    requests = []
+
+    def serve(**kwargs):
+        def handler(line, conn):
+            requests.append(json.loads(line))
+            conn.sendall(b'{"ok": true, "interaction": 7}\n')
+
+        thread, port, _sock = _start_test_server(handler)
+        reply = BridgeClient(BridgeConfig(port=port, token=token)).dismiss_if(interaction=7, **kwargs)
+        thread.join(timeout=1.0)
+        return reply
+
+    assert serve(allow_pause=True) == {"ok": True, "interaction": 7}
+    assert serve()["ok"] is True
+    assert requests[0]["payload"] == {"interaction": 7, "allow_pause": True}
+    assert requests[1]["payload"] == {"interaction": 7}
+
+
+def test_bridge_client_sends_an_act_payload_as_given_with_acts_reply_contract():
+    token = "act-token"
+    requests = []
+    replies = iter([b'{"ok": true, "operation": "click"}\n', b'{"error": "lost"}\n'])
+
+    def send(payload):
+        def handler(line, conn):
+            requests.append(json.loads(line))
+            conn.sendall(next(replies))
+
+        thread, port, _sock = _start_test_server(handler)
+        reply = BridgeClient(BridgeConfig(port=port, token=token)).send_act(payload)
+        thread.join(timeout=1.0)
+        return reply
+
+    payload = {"interaction": 4, "id": "say/go", "observation_id": "o1", "text": "Jun", "submit": False}
+    assert send(payload) == {"ok": True, "operation": "click"}
+    assert requests[0]["command"] == "act" and requests[0]["payload"] == payload
+    # An error without ok:false leaves the outcome unknown, as act reports it.
+    assert send({"interaction": 4, "key": "a"}) == {
+        "error": "lost", "ok": False, "action_outcome": "unknown", "retry_safe": False}
+
+
+def test_bridge_client_act_keeps_submit_for_a_string_input():
+    """A string ``input_value`` may become text on the bridge, so ``submit=False`` goes with it."""
+    requests = []
+
+    def handler(line, conn):
+        requests.append(json.loads(line))
+        conn.sendall(b'{"ok": true, "operation": "text"}\n')
+
+    thread, port, _sock = _start_test_server(handler)
+    BridgeClient(BridgeConfig(port=port, token="act-token")).act(
+        control_id="form/name", observation_id="o1", input_value="Jun", submit=False)
+    thread.join(timeout=1.0)
+    assert requests[0]["payload"] == {"observation_id": "o1", "id": "form/name", "input": "Jun", "submit": False}
+
+
+@pytest.mark.parametrize("hash_guard", [{"expected_screenshot": "ab" * 32}, {"expected_screenshot_hash": "ab" * 32}])
+def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypatch, hash_guard):
+    """The descriptor also sets the coordinate space; dropping it for the hash would misplace the click."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+    monkeypatch.setattr(client, "request", lambda command, payload: sent.append(payload) or {"ok": True})
+    descriptor = {"frame_id": "f", "width": 50, "height": 25, "original_width": 100, "original_height": 50,
+                  "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor, **hash_guard)
+    assert reply["ok"] is False and "cannot be combined" in reply["error"]
+    # A descriptor missing original_width is still one.
+    partial = {key: value for key, value in descriptor.items() if key != "original_width"}
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=partial, **hash_guard)
+    assert reply["ok"] is False and "cannot be combined" in reply["error"]
+    assert sent == []
+    # A hash alone still works, and the request carries it.
+    assert client.click_at(10, 10, **hash_guard) == {"ok": True}
+    assert len(sent) == 1 and sent[0]["expected_screenshot"] == "ab" * 32
+
+
+def _scripted_client(monkeypatch, capabilities):
+    """A client whose bridge answers ping with ``capabilities`` (None: a pre-upgrade bridge)."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+
+    def request(command, payload=None, **_kwargs):
+        sent.append((command, payload))
+        if command == "ping":
+            reply = {"ok": True, "pong": True}
+            if capabilities is not None:
+                reply["capabilities"] = capabilities
+            return reply
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "request", request)
+    return client, sent
+
+
+@pytest.mark.parametrize("guard", [{"observation_id": "o"}, {"session_id": "s"}, {"interaction": 3}])
+def test_a_guarded_selection_is_refused_by_a_bridge_that_cannot_check_it(monkeypatch, guard):
+    """A pre-upgrade bridge ignores the guards and would select whatever holds the index."""
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.select_choice(text="Go", index=1, **guard)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # An unguarded selection still works there, with no capability check.
+    assert client.select_choice(text="Go") == {"ok": True}
+    assert [command for command, _payload in sent] == ["ping", "select_choice"]
+
+
+def test_a_guarded_selection_goes_to_a_bridge_that_checks_it(monkeypatch):
+    client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
+    assert client.select_choice(text="Go", index=1, observation_id="o") == {"ok": True}
+    assert sent[-1] == ("select_choice", {"text": "Go", "index": 1, "observation_id": "o"})
+
+
+def test_a_frame_descriptor_click_is_refused_by_a_bridge_that_cannot_check_it(monkeypatch):
+    """A pre-upgrade bridge takes the descriptor for a hash guard and maps pixels from the full capture."""
+    descriptor = {"frame_id": "f", "width": 50, "height": 25, "original_width": 100, "original_height": 50,
+                  "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # A hash guard keeps working there.
+    assert client.click_at(10, 10, expected_frame_id="ab" * 32) == {"ok": True}
+    client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
+    assert client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor) == {"ok": True}
+    assert sent[-1][0] == "click_at"
+
+
+def test_progression_options_never_replace_the_operation_id(monkeypatch):
+    """progression("stop", "A", id="B") must stop A, not B."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+    monkeypatch.setattr(client, "request",
+                        lambda command, payload, **_kwargs: sent.append((command, payload)) or {"ok": True})
+    client.progression("stop", "A", id="B", reason="host_deadline")
+    assert sent == [("progression", {"action": "stop", "id": "A", "reason": "host_deadline"})]
+
+
+def test_a_frame_descriptor_in_expected_screenshot_needs_the_same_capability(monkeypatch):
+    """The bridge takes a descriptor from either field, so either one is checked before sending."""
+    partial = {"frame_id": "f", "width": 50, "height": 25, "original_height": 50,
+               "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_screenshot=partial)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # A hash-only guard object still goes to an older bridge.
+    assert client.click_at(10, 10, expected_screenshot={"sha256": "ab" * 32}) == {"ok": True}
+    assert client.click_at(10, 10, expected_screenshot={"frame_id": "ab" * 32}) == {"ok": True}
+    assert [command for command, _payload in sent] == ["ping", "click_at", "click_at"]

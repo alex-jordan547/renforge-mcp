@@ -12,6 +12,7 @@ PNG from :func:`screenshot_png` into an MCP image.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import inspect
 import keyword
@@ -19,12 +20,16 @@ import math
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ..autopilot import autopilot as _autopilot
-from ..bridge.client import BridgeClient, BridgeError, poll_command
+from ..interaction import classify, crossed_transcript, is_real_number, progression_boundary, validate_act_payload
+from ..observe import apply_screenshot
+from ..progression import failure_status, process_exit, run_native_skip, settle
+from ..bridge.client import BridgeClient, BridgeError, BridgeNotRunningError, act_payload, poll_command
 from ..bridge.launcher import (
     BridgeSession,
     launch_with_bridge,
@@ -574,8 +579,11 @@ def _client(project_path: str | Path) -> BridgeClient:
 
 
 def _with_client(project_path: str | Path, fn: Callable[[BridgeClient], dict]) -> dict:
+    """Run ``fn`` with the project's bridge client; a missing or starting game is an ``ok: false`` reply with its code."""
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -1377,6 +1385,587 @@ def advance(project_path: str) -> dict:
     return _with_client(project_path, lambda c: c.advance())
 
 
+# Say and label events already queued when a progression starts belong to that
+# call. The cursor is the event_seq of the last observe or progression for
+# this bridge process, kept per (project, bridge process) so a late write for
+# an older process never resets a newer one's. A new launch starts again at
+# zero.
+_crossed_after: dict[tuple[str, tuple[str, int, str]], int] = {}
+_crossed_lock = threading.Lock()
+# Bridge processes whose cursor is kept per project; older ones are retired.
+_CROSSED_SESSIONS_KEPT = 4
+
+
+def _bridge_session(client: BridgeClient) -> tuple[str, int, str]:
+    """The identity of the bridge process a client talks to: host, port and token."""
+    config = client.config
+    return (config.host, int(config.port), config.token)
+
+
+def _owned_process(project_path, client):
+    """The game process this server launched, when *client* talks to its bridge; else None."""
+    session = _owned_session(project_path)
+    if session is None:
+        return None
+    owner_client = getattr(session, "client", None)
+    try:
+        same = owner_client is client or _bridge_session(owner_client) == _bridge_session(client)
+    except (AttributeError, TypeError, ValueError):
+        same = False
+    return getattr(session, "process", None) if same else None
+
+
+def _crossed_since(project_path: str, client: BridgeClient) -> int:
+    """The event cursor the last observe or progression of this bridge process reached (0 for a new one)."""
+    return _crossed_after.get((_key(project_path), _bridge_session(client)), 0)
+
+
+def _mark_crossed(project_path: str, client: BridgeClient, seq: Any) -> None:
+    """Record *seq* as the event cursor already reported for this bridge process.
+
+    The cursor never moves back for the same process: an older observation
+    that finishes after a newer one keeps the newer cursor. A new bridge
+    process starts again from *seq*, and a write for another process leaves
+    this one's cursor alone. Only the last ``_CROSSED_SESSIONS_KEPT``
+    processes written for a project are kept.
+    """
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+        return
+    project = _key(project_path)
+    key = (project, _bridge_session(client))
+    with _crossed_lock:
+        if _crossed_after.get(key, -1) >= seq:
+            return
+        # Re-inserted, so the dict's order is the order of the last write.
+        _crossed_after.pop(key, None)
+        _crossed_after[key] = seq
+        same_project = [item for item in _crossed_after if item[0] == project]
+        for retired in same_project[:-_CROSSED_SESSIONS_KEPT]:
+            del _crossed_after[retired]
+
+
+# A screenshot that does not decode; PIL raises OSError for a corrupt image.
+_INVALID_SCREENSHOT = (ValueError, TypeError, OSError)
+
+
+def _fetch_observation(client: BridgeClient, process: Any, *, screenshot: bool, deadline: float,
+                       png_box: dict[str, bytes]) -> dict:
+    """One observe for a settle or progression loop.
+
+    Returns the raw snapshot with ``ok`` true, or a failure with ``ok`` false,
+    a ``status`` and an ``error``. A screenshot it carries is kept in
+    ``png_box["png"]`` (see :func:`_attach_png`). The status of a request
+    that failed is :func:`failure_status`'s (``transport_error`` for a lost
+    connection); a bridge that answered with an error, an unusable reply,
+    or a screenshot that does not decode or was requested and not captured
+    is ``bridge_error``: the bridge and the game are still running.
+    """
+    try:
+        reply = client.observe(screenshot=screenshot, deadline=deadline)
+    except BridgeError as exc:
+        return {"ok": False, "status": failure_status(exc, process), "error": str(exc)}
+    if not isinstance(reply, dict):
+        return {"ok": False, "status": "bridge_error", "error": "observe reply must be an object"}
+    if reply.get("ok") is False or reply.get("error"):
+        return {"status": "bridge_error", **reply, "ok": False}
+    try:
+        raw, png = apply_screenshot(reply)
+    except _INVALID_SCREENSHOT as exc:
+        return {"ok": False, "status": "bridge_error", "error": f"invalid screenshot: {exc}"}
+    if screenshot and not isinstance(png, bytes):
+        # As observe refuses it: the bridge answered without the image.
+        return {"ok": False, "status": "bridge_error", "error": "screenshot capture failed"}
+    if isinstance(png, bytes):
+        png_box["png"] = png
+    raw["ok"] = True
+    return raw
+
+
+def _attach_png(result: dict, png_box: Mapping[str, bytes], snapshot: Mapping[str, Any] | None) -> None:
+    """Return the kept screenshot with *result* only when it shows *snapshot*'s frame."""
+    png = png_box.get("png")
+    if png is not None and snapshot is not None and hashlib.sha256(png).hexdigest() == snapshot.get("frame_hash"):
+        result["_png"] = png
+
+
+def _observation_from_reply(reply: dict) -> dict:
+    """Classify a bridge ``observe`` reply; a delivered PNG is bounded and kept in ``_png``."""
+    if not isinstance(reply, dict):
+        return {"ok": False, "error": "observe reply must be an object"}
+    if reply.get("ok") is False or reply.get("error"):
+        result = dict(reply)
+        result["ok"] = False
+        return result
+    try:
+        raw, png = apply_screenshot(reply)
+    except _INVALID_SCREENSHOT as exc:
+        return {"ok": False, "error": f"invalid screenshot: {exc}"}
+    snapshot = classify(raw)
+    snapshot["ok"] = True
+    if png is not None:
+        snapshot["_png"] = png
+    return snapshot
+
+
+def observe(project_path: str, *, screenshot: bool = True, deadline: float | None = None) -> dict:
+    """Read one interaction snapshot for the agent. ``stable`` false is still returned.
+
+    ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    A requested screenshot the bridge could not capture is an error.
+    What the snapshot shows counts as reported: a later progression's
+    ``crossed`` transcript starts after it.
+    """
+    return _observe(project_path, screenshot=screenshot, deadline=deadline, mark=True)
+
+
+def _observe(project_path: str, *, screenshot: bool, deadline: float | None, mark: bool) -> dict:
+    """Read one interaction snapshot; with ``mark`` move the transcript cursor to it.
+
+    Only an observation the agent receives is marked. ``play``'s own looks
+    (before continuing, and while a clicked-past line ends) are not, so the
+    lines they pass stay in the progression's ``crossed`` transcript. A
+    request one of those looks lost carries ``status``, as progression's
+    reads do (:func:`failure_status`).
+    """
+
+    def _handler(client: BridgeClient) -> dict:
+        try:
+            reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
+        except BridgeError as exc:
+            if mark:
+                raise
+            return {"ok": False, "error": str(exc),
+                    "status": failure_status(exc, _owned_process(project_path, client))}
+        snapshot = _observation_from_reply(reply if isinstance(reply, dict) else {})
+        if screenshot and snapshot.get("ok") is True and "_png" not in snapshot:
+            return {"ok": False, "error": "screenshot capture failed; observe again, "
+                                          "or pass screenshot=false for the snapshot alone"}
+        if mark and isinstance(reply, dict) and snapshot.get("ok") is not False:
+            _mark_crossed(project_path, client, reply.get("event_seq"))
+        return snapshot
+
+    return _with_client(project_path, _handler)
+
+
+KEY_CONTROL_PREFIX = "key/"
+
+# Below this, what is left of a step's budget cannot carry one observation.
+_MIN_SETTLE_SECONDS = 0.01
+
+# The play step bounds progression by time alone: it asks for the bridge's
+# largest step budget.
+_PLAY_MAX_STEPS = 200
+
+
+def _act(
+    project_path: str,
+    interaction: int | None = None,
+    control_id: str | None = None,
+    text: str | None = None,
+    key: str | None = None,
+    hold: bool | None = None,
+    value: int | float | None = None,
+    x: int | float | None = None,
+    y: int | float | None = None,
+    drop: str | None = None,
+    *,
+    session_id: str | None = None,
+    observation_id: str | None = None,
+    input_value: Any = None,
+    submit: bool = True,
+    screenshot: bool = True,
+    max_steps: int = 30,
+    timeout: float = 5.0,
+) -> dict:
+    """Act once, then progress to the next decision within a budget.
+
+    A refused or uncertain input returns at once with the bridge's current
+    observation. Input success stays distinct from follow-up failure: callers
+    must never retry a successful action simply because the progression after
+    it timed out.
+    """
+    payload = act_payload(
+        interaction=interaction, control_id=control_id, text=text, key=key, hold=hold, value=value,
+        x=x, y=y, drop=drop, session_id=session_id, observation_id=observation_id,
+        input_value=input_value, submit=submit,
+    )
+    refusal = validate_act_payload(payload)
+    if refusal:
+        return {"ok": False, "error": refusal}
+    if not all(isinstance(flag, bool) for flag in (submit, screenshot)):
+        return {"ok": False, "error": "observation and input options must be booleans"}
+    if not is_real_number(timeout) or not 0.1 <= timeout <= 120:
+        return {"ok": False, "error": "timeout must be a number from 0.1 to 120 seconds"}
+    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 200:
+        return {"ok": False, "error": "max_steps must be an integer from 1 to 200"}
+
+    def _handler(client: BridgeClient) -> dict:
+        process = _owned_process(project_path, client)
+        deadline = time.monotonic() + timeout
+        try:
+            result = client.send_act(payload, deadline=deadline)
+        except BridgeError as exc:
+            return {"ok": False, "action_outcome": "unknown", "retry_safe": False,
+                    "error": str(exc), "observation_status": failure_status(exc, process),
+                    "hint": "Observe before deciding whether to retry; the input may have taken effect."}
+        result.setdefault("action_outcome", "refused" if result.get("ok") is False else "succeeded")
+        if result["action_outcome"] == "unknown":
+            result["observation_status"] = failure_status(BridgeError(str(result.get("error"))), process)
+            result["hint"] = "Observe before deciding whether to retry; the input may have taken effect."
+        if isinstance(result.get("observation"), dict):
+            if result["action_outcome"] == "refused":
+                # Returned to the agent as the current state, so its lines
+                # count as reported, as an observe's do.
+                _mark_crossed(project_path, client, result["observation"].get("event_seq"))
+            result["observation"] = _observation_from_reply(result["observation"])
+            if result["action_outcome"] == "refused":
+                # A refusal returns at once with the current state: nothing
+                # timed out, even when that state is mid-pause.
+                result["observation_status"] = "ready"
+                if result.get("error") == "unstable":
+                    result.setdefault("hint", "The game is in a pause or transition that ends by itself; "
+                                              "observe again in a moment, or continue without an id.")
+            else:
+                result["observation_status"] = "ready" if result["observation"].get("stable") else "timeout"
+        if result.get("ok") is False or result.get("error"):
+            return result
+        # The public minimum budget applies to the call, not to what is left
+        # of it: a short remainder still settles the frame.
+        remaining = deadline - time.monotonic()
+        if remaining < _MIN_SETTLE_SECONDS:
+            result.update({"observation": None, "observation_status": "timeout",
+                           "progress": {"ok": True, "stop": "timeout", "steps": 0,
+                                        "observation_status": "timeout"}})
+            return result
+        progress = _advance_with_client(project_path, client, max_steps=max_steps,
+                                        timeout=remaining, screenshot=screenshot)
+        result["observation"] = progress.pop("observation", None)
+        png = progress.pop("_png", None)
+        if png is not None:
+            result["_png"] = png
+        result["progress"] = progress
+        result["observation_status"] = progress.get("observation_status", "timeout")
+        return result
+
+    return _with_client(project_path, _handler)
+
+
+def play(
+    project_path: str,
+    observation_id: str,
+    control_id: str | None = None,
+    value: Any = None,
+    *,
+    screenshot: bool = True,
+    timeout: float = 30.0,
+) -> dict:
+    """The one play step: act on a control (or on nothing), then continue.
+
+    ``control_id`` is an observed control or a physical key written as
+    ``key/<name>``. ``value`` is the control's input: text for an input, a
+    number for a bar, ``{"x", "y"}`` for a viewport, a control id for a drag
+    target, or true/false to hold/release a key. With no control the game
+    continues from the observed state. Either way progression stops at the
+    next decision or when the time budget runs out.
+    """
+    if not isinstance(observation_id, str) or not observation_id:
+        return {"ok": False, "error": "observation_id from renforge_observe is required"}
+    if not is_real_number(timeout) or not 0.1 <= timeout <= 120:
+        return {"ok": False, "error": "timeout must be a number from 0.1 to 120 seconds"}
+    if not isinstance(screenshot, bool):
+        return {"ok": False, "error": "screenshot must be a boolean"}
+    common = {"observation_id": observation_id, "max_steps": _PLAY_MAX_STEPS,
+              "timeout": timeout, "screenshot": screenshot}
+    if control_id is None:
+        if value is not None:
+            return {"ok": False, "error": "value needs a control id"}
+        return _play_continue(project_path, observation_id, screenshot=screenshot, timeout=timeout)
+    if not isinstance(control_id, str) or not control_id:
+        return {"ok": False, "error": "id must be a control id or key/<name>"}
+    if control_id.startswith(KEY_CONTROL_PREFIX):
+        if value is not None and not isinstance(value, bool):
+            return {"ok": False, "error": "a key takes value true (hold), false (release), or nothing (tap)"}
+        return _act(project_path, key=control_id[len(KEY_CONTROL_PREFIX):], hold=value, **common)
+    deadline = time.monotonic() + timeout
+    result = _act(project_path, control_id=control_id, input_value=value, **common)
+    if result.get("error") == "missing":
+        # A mistyped or remembered id: say so, and show what is there now.
+        result["message"] = (f"{control_id!r} is not a control on the current screen; use an id from "
+                             "the observation's controls or chrome, or key/<name>")
+        if not result.get("observation") and time.monotonic() < deadline:
+            # Within the caller's budget. Returned to the agent, so it
+            # counts as reported.
+            current = _observe(project_path, screenshot=False, deadline=deadline, mark=True)
+            if current.get("ok") is not False and current.get("observation_id"):
+                current.pop("ok", None)
+                result["observation"] = current
+    return result
+
+
+def _play_continue(project_path: str, observation_id: str, *, screenshot: bool, timeout: float) -> dict:
+    """:func:`play` with no control: continue from the observed state to the next decision.
+
+    A line with optional buttons beside it is clicked past first. The top-level
+    ``ok`` stays true when only RenForge's own progression check faulted.
+    """
+    # One deadline for the whole step: the first observe, the click past
+    # a line, the wait for it to end, and progression.
+    deadline = time.monotonic() + timeout
+    current = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
+    if current.get("ok") is False:
+        current.pop("status", None)
+        return current
+    # Continuing never picks a choice: progression stops at the next
+    # decision from wherever the game is, so a stale observation is safe
+    # here (a line that moves on by itself often makes it stale).
+    stale = current.get("observation_id") != observation_id
+    clicked_past = None
+    # A look after the click that lost the bridge or the game.
+    lost = None
+    if current.get("forward") == "choose" and current.get("say_dismiss") == "dismiss":
+        # A line with optional buttons beside it: continuing clicks past
+        # the line as a reader would. Menus and inputs never accept this.
+        def _dismiss(client: BridgeClient) -> dict:
+            """Click past the observed line, guarded by its observation."""
+            return client.dismiss_if(interaction=current["interaction"],
+                                     observation_id=current["observation_id"],
+                                     past_optional_controls=True, deadline=deadline)
+        clicked_past = _with_client(project_path, _dismiss)
+        if clicked_past.get("ok"):
+            # The dismiss is queued; let the line end before progressing.
+            until = min(deadline, time.monotonic() + min(2.0, timeout / 2))
+            while time.monotonic() < until:
+                now = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
+                if now.get("ok") is False and now.get("status") in ("transport_error", "exited", "crash"):
+                    lost = now
+                if now.get("ok") is False or now.get("interaction") != current["interaction"]:
+                    break
+                time.sleep(0.02)
+    # Progression gets what the observe and the dismiss left of the
+    # budget, even less than the public minimum: it still settles.
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_SETTLE_SECONDS and lost is not None:
+        # No time to look again, but the last look already lost the bridge
+        # or the game: that is the outcome, not a budget timeout.
+        progress = {"ok": False, "stop": lost["status"], "steps": 0, "observation": None,
+                    "observation_status": lost["status"], "error": lost.get("error")}
+    elif remaining < _MIN_SETTLE_SECONDS:
+        progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
+                    "observation_status": "timeout"}
+    else:
+        progress = _advance(project_path, max_steps=_PLAY_MAX_STEPS, timeout=remaining, screenshot=screenshot,
+                            deadline=deadline)
+    # Top-level ok is the action, progress.ok the progression. Continuing
+    # takes no action, so a fault in RenForge's own progression check
+    # (stop "error" with progress.error) leaves ok true; other progression
+    # failures (a lost bridge, a crash) still fail the step.
+    faulted = progress.get("stop") == "error" and bool(progress.get("error"))
+    result = {"ok": True if faulted else progress.get("ok", True), "action_outcome": "none",
+              **({"continued_from_newer_state": True} if stale else {}),
+              **({"clicked_past_line": bool(clicked_past.get("ok"))} if clicked_past else {}),
+              "observation": progress.pop("observation", None),
+              "observation_status": progress.get("observation_status")}
+    png = progress.pop("_png", None)
+    if png is not None:
+        result["_png"] = png
+    result["progress"] = progress
+    observed = result["observation"] or {}
+    if observed.get("game_error"):
+        result["hint"] = ("The game raised an exception (observation.game_error) and shows Ren'Py's "
+                          "error screen: choose its Rollback, Ignore, or Quit control.")
+    elif (progress.get("stop") == "choose" and not progress.get("steps")
+          and not (clicked_past or {}).get("ok")):
+        # A line that ends on a click, held only by a modal screen shown
+        # over it (a stats page opened from a HUD), continues once that
+        # screen closes.
+        over = [screen.get("name") for screen in observed.get("screens") or ()
+                if isinstance(screen, dict) and screen.get("modal") is True]
+        if over and observed.get("dialogue") and observed.get("say_dismiss") == "dismiss":
+            result["hint"] = (f"The line waits under the modal screen {', '.join(map(str, over))}: "
+                              "close it with one of its controls, then continue.")
+        else:
+            result["hint"] = "Nothing to continue: the game is waiting for one of its controls."
+    return result
+
+
+def _advance_until(
+    project_path: str,
+    max_steps: int = 30,
+    timeout: float = 30.0,
+    *,
+    screenshot: bool = True,
+) -> dict:
+    """Progress with one bounded native skip to the next decision; never select a control."""
+    if (isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 200
+            or not is_real_number(timeout) or not 0.1 <= timeout <= 120
+            or not isinstance(screenshot, bool)):
+        return {"ok": False, "stop": "invalid_arguments", "steps": 0, "observation": None,
+                "error": "Require max_steps 1..200, timeout 0.1..120, and boolean screenshot"}
+    return _advance(project_path, max_steps=max_steps, timeout=timeout, screenshot=screenshot)
+
+
+def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: bool,
+             deadline: float | None = None) -> dict:
+    """:func:`_advance_until` on checked arguments; *timeout* may be what is left of a checked budget.
+
+    With *deadline* (the caller's absolute end), opening the bridge client
+    is charged to it: progression gets only what is left, and none starts
+    when too little is.
+    """
+    try:
+        client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "stop": "not_running", "steps": 0, "observation": None,
+                "code": exc.code, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "stop": "transport_error", "steps": 0, "observation": None,
+                "error": f"{type(exc).__name__}: {exc}"}
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout < _MIN_SETTLE_SECONDS:
+            return {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
+                    "observation_status": "timeout"}
+    return _advance_with_client(project_path, client, max_steps=max_steps, timeout=timeout,
+                                screenshot=screenshot)
+
+
+def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: int,
+                         timeout: float, screenshot: bool = True) -> dict:
+    """Run bounded native skip on *client*, settle the final frame, and report what was crossed.
+
+    Returns ``ok``, ``stop``, ``steps``, the settled ``observation`` with its
+    ``observation_status``, ``ending``, ``crossed`` (labels and lines, with
+    ``seen`` on repeats) and ``crossed_truncated``, plus ``process``,
+    ``last_observation`` and ``observation_error`` when they apply.
+    """
+    process = _owned_process(project_path, client)
+    started = time.monotonic()
+    wall_end = started + float(timeout)
+    # Cleanup, final render, and transcript drain have their own share of the
+    # caller's budget instead of attempting RPCs after progression used it all.
+    reserve = min(2.0, max(0.05, timeout * 0.25))
+    progress_end = wall_end - reserve
+    png_box: dict[str, bytes] = {}
+    frames: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    guard: dict[str, Any] = {}
+    since = _crossed_since(project_path, client)
+    cursor = since
+    truncated = False
+    # A failed poll loses nothing while a later one resumes from the cursor;
+    # the transcript is short only if events left the buffer first, or the
+    # last poll failed.
+    poll_failed = False
+
+    def collect():
+        """Poll new say and label events into ``events`` and move the cursor."""
+        nonlocal cursor, truncated, poll_failed
+        try:
+            polled = client.poll_events(cursor, deadline=min(wall_end, time.monotonic() + 1.0))
+        except BridgeError:
+            poll_failed = True
+            return
+        if not isinstance(polled, dict) or polled.get("ok") is False:
+            poll_failed = True
+            return
+        poll_failed = False
+        events.extend(polled.get("events") or [])
+        truncated = truncated or bool(polled.get("truncated"))
+        next_cursor = polled.get("cursor")
+        if isinstance(next_cursor, int) and not isinstance(next_cursor, bool):
+            cursor = next_cursor
+
+    def fetch(want_image):
+        """Observe once for progression or settling, keeping each new stable frame for the transcript."""
+        request_end = min(wall_end, time.monotonic() + 5.0)
+        if time.monotonic() < progress_end:
+            request_end = min(request_end, progress_end)
+        raw = _fetch_observation(client, process, screenshot=want_image and screenshot,
+                                 deadline=request_end, png_box=png_box)
+        if raw.get("ok") is False:
+            return raw
+        guard.update({name: raw.get(name) for name in ("session_id", "observation_id") if raw.get(name) is not None})
+        seq = raw.get("event_seq")
+        already = isinstance(seq, int) and not isinstance(seq, bool) and seq <= since
+        identity = (raw.get("interaction"), raw.get("say_id"), raw.get("label"), raw.get("dialogue"))
+        previous = (frames[-1].get("interaction"), frames[-1].get("say_id"), frames[-1].get("label"), frames[-1].get("dialogue")) if frames else None
+        if raw.get("stable") is True and not already and identity != previous:
+            frames.append({key: raw.get(key)
+                           for key in ("label", "dialogue", "event_seq", "say_id", "interaction", "plain_text",
+                                       "seen")})
+        collect()
+        return raw
+
+    def nudge(interaction):
+        """Click a stuck pause once through a dismiss that accepts a pending pause."""
+        # A line still a pause after any short pause: the plain guard refuses
+        # every unstable frame, so the one click has to accept the pause.
+        try:
+            return client.dismiss_if(interaction=interaction, deadline=progress_end, allow_pause=True, **guard)
+        except BridgeError as exc:
+            return {"ok": False, "status": failure_status(exc, process), "error": str(exc)}
+
+    result = run_native_skip(client, fetch, max_steps=max_steps, deadline=progress_end,
+                             total_deadline=wall_end, between=collect, nudge=nudge)
+    final, status, error = settle(fetch, wall_end, screenshot=screenshot)
+    final = _apply_settled_frame(result, final, status, error, process)
+    _attach_png(result, png_box, final)
+    collect()
+    result["crossed"] = crossed_transcript(events, frames)
+    result["crossed_truncated"] = truncated or poll_failed
+    _mark_crossed(project_path, client, cursor)
+    result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
+def _apply_settled_frame(result: dict, final: dict | None, status: str, error: Any, process: Any) -> dict | None:
+    """Put the settled frame on progression's *result* and work out its final ``stop`` and ``ok``.
+
+    Adds ``observation``, ``observation_status`` and ``ending``, plus
+    ``process``, ``last_observation`` and ``observation_error`` when they
+    apply. Returns the frame that stays current: None when settling lost the
+    bridge or the game.
+    """
+    prior = result.get("observation")
+    if final is not None and status in ("transport_error", "exited", "crash"):
+        # Frames settled, then the screenshot request lost the bridge or the
+        # game: that frame is history, not a state to continue from. (A
+        # bridge_error reply leaves it current: the bridge still runs.)
+        prior, final = final, None
+    result.update(observation=final, observation_status=status)
+    result["ending"] = final["lifecycle"]["ending"] if final is not None and status == "ready" else None
+    if final is not None and result.get("ok") and status == "ready":
+        phase = final["lifecycle"]["phase"]
+        if phase in ("ended", "main_menu"):
+            result["stop"] = "end" if phase == "ended" else "main_menu"
+        elif result.get("stop") in ("choose", "none", "unsupported"):
+            # Construction can briefly expose an empty interaction before its
+            # screen draws. Report the boundary established by the settled
+            # frame, while retaining actual budget/failure stop reasons.
+            boundary = progression_boundary(final)
+            if boundary is not None:
+                result["stop"] = boundary
+    elif result.get("stop") == "end":
+        # An earlier observation is historical if the final frame was lost.
+        result["stop"] = status if status != "ready" else "timeout"
+    if final is None and status == "transport_error" and result.get("ok"):
+        # The bridge connection was lost while settling: there is nothing to
+        # continue on. A bridge that answered with an error (bridge_error)
+        # is still running and leaves progression's own result alone. An
+        # earlier progression failure keeps its own stop and error.
+        result.update(ok=False, stop="transport_error", ending=None)
+    exited = process_exit(process)
+    if exited is not None:
+        result["process"] = exited
+        if final is None:
+            result.update(ok=False, stop="exited" if exited["exit_code"] == 0 else "crash", ending=None)
+    if final is None and prior is not None:
+        result["last_observation"] = prior
+    if error:
+        result["observation_error"] = error
+    return final
+
+
 def _next_cursor(project_path: str) -> int:
     try:
         reply = _client(project_path).poll_events(0)
@@ -1702,34 +2291,54 @@ def _import_into_owned_session(
         return import_selected_slots(selection, destination, project_root=project_root)
 
 
-def _filter_narrative_choices(raw_choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only choices that come from the active narrative choice screen."""
-
-    choices: list[dict[str, Any]] = []
-    for choice in raw_choices:
-        if not isinstance(choice, dict):
-            continue
-        if choice.get("screen") == "choice":
-            choices.append(choice)
-    return choices
-
-
 def list_choices(project_path: str) -> dict:
-    def _handler(client: BridgeClient) -> dict:
-        state = client.get_state()
-        if not bool(state.get("menu")):
-            return {"ok": True, "choices": []}
+    """List the choices of the menu the game is showing now.
 
-        raw_choices = client.list_choices()
-        if not isinstance(raw_choices, list):
-            raw_choices = []
-        return {"ok": True, "choices": _filter_narrative_choices(raw_choices)}
+    They are the visible controls backed by the active Ren'Py menu's
+    ``items``, whatever the menu screen is called (custom and NVL included).
+    ``observation_id`` names the frame they were listed from: sent to
+    select_choice with a listed ``index``, it refuses that index as stale
+    once the frame changed.
+    """
+
+    def _handler(client: BridgeClient) -> dict:
+        info = client.list_menu_choices_info()
+        result: dict[str, Any] = {"ok": True, "choices": info.get("choices") or []}
+        observation_id = info.get("observation_id")
+        if isinstance(observation_id, str) and observation_id:
+            result["observation_id"] = observation_id
+        return result
 
     return _with_client(project_path, _handler)
 
 
-def select_choice(project_path: str, text: str | None = None, index: int | None = None) -> dict:
-    return _with_client(project_path, lambda c: c.select_choice(text=text, index=index))
+def _classified_observation(reply: Any) -> Any:
+    """``reply`` with a bridge observation it carries classified, as renforge_observe returns it.
+
+    A refused click or choice carries the bridge's raw records of the
+    current interaction; agents read them in the observation's shape.
+    """
+    if isinstance(reply, dict) and isinstance(reply.get("observation"), dict):
+        reply = dict(reply)
+        reply["observation"] = _observation_from_reply(reply["observation"])
+        reply["observation"].pop("_png", None)
+    return reply
+
+
+def select_choice(project_path: str, text: str | None = None, index: int | None = None,
+                  *, interaction: int | None = None, session_id: str | None = None,
+                  observation_id: str | None = None) -> dict:
+    """Select one choice of the current menu by its ``text`` or listed ``index``.
+
+    ``interaction``, ``session_id`` and ``observation_id`` (from an
+    observation) make the selection refuse with ``stale`` when the game has
+    moved on since. A caption that more than one control shares needs its
+    ``index``. A refusal comes back as ``ok`` false with the bridge's reason.
+    """
+    guards = {key: value for key, value in dict(interaction=interaction, session_id=session_id,
+              observation_id=observation_id).items() if value is not None}
+    return _with_client(project_path, lambda c: _classified_observation(
+        c.select_choice(text=text, index=index, **guards)))
 
 
 def list_ui_elements(
@@ -1780,19 +2389,29 @@ def click_element(
     wait_for_effect: bool = False,
     effect_timeout: float = 5.0,
 ) -> dict:
-    """Click a visible control by semantic text or an ID from list_ui_elements.
+    """Click a visible control by semantic text or an ID from list_ui_elements or observe.
+
+    A refusal for an unsettled frame carries the current ``observation``.
 
     When ``wait_for_effect`` is true, poll business events correlated to this
     click (e.g. ``quick_save.completed``) for up to ``effect_timeout`` seconds.
+    Without ``interaction_id``, the click gets its own, returned with the
+    effect. Only an event carrying the click's id satisfies the wait, not
+    another click's event or an uncorrelated one.
     """
 
     def _handler(client: BridgeClient) -> dict:
         cursor = 0
+        own_id = interaction_id
         if wait_for_effect:
             try:
                 cursor = int(client.poll_events(0).get("cursor") or 0)
             except Exception:
                 cursor = 0
+            if own_id is None:
+                # The wait accepts only this click's events, not a matching
+                # event from another click on the same game.
+                own_id = f"click_element-{uuid.uuid4().hex}"
         kwargs: dict[str, Any] = {
             "text": text,
             "id": id,
@@ -1802,12 +2421,12 @@ def click_element(
         }
         if expected_frame_id is not None:
             kwargs["expected_frame_id"] = expected_frame_id
-        if interaction_id is not None:
-            kwargs["interaction_id"] = interaction_id
+        if own_id is not None:
+            kwargs["interaction_id"] = own_id
         reply = client.click_element(**kwargs)
         if not wait_for_effect or not isinstance(reply, dict) or not reply.get("ok", True):
             return reply
-        iid = reply.get("interaction_id") or interaction_id
+        iid = reply.get("interaction_id") or own_id
         action_name = None
         element = reply.get("element") if isinstance(reply.get("element"), dict) else {}
         action_name = reply.get("action") or element.get("action")
@@ -1820,6 +2439,9 @@ def click_element(
             interaction_id=str(iid) if iid is not None else None,
             expected_types=expected,
             timeout=effect_timeout,
+            # The bridge correlates every event a click emits; an uncorrelated
+            # one (a skip the game started itself) is not this click's.
+            require_correlation=iid is not None,
         )
         result = dict(reply)
         if effect.get("ok"):
@@ -1831,7 +2453,7 @@ def click_element(
 
     return _with_client(
         project_path,
-        _handler,
+        lambda client: _classified_observation(_handler(client)),
     )
 
 
@@ -2175,10 +2797,14 @@ def click_at(
     expected_screenshot: str | dict[str, Any] | None = None,
     expected_state: dict[str, Any] | None = None,
     expected_screenshot_hash: str | None = None,
-    expected_frame_id: str | None = None,
+    expected_frame_id: str | dict[str, Any] | None = None,
     coordinate_space: str = "logical",
 ) -> dict:
-    """Click screen coordinates with optional screenshot/state guards."""
+    """Click screen coordinates with optional screenshot/state guards.
+
+    ``expected_frame_id`` may be an observation's ``frame`` descriptor; see
+    :meth:`BridgeClient.click_at`.
+    """
     def _handler(client: BridgeClient) -> dict:
         kwargs: dict[str, Any] = {}
         if expected_screenshot is not None:
@@ -2377,7 +3003,8 @@ def get_errors(project_path: str, since: int = 0) -> dict:
             event
             for event in events
             if isinstance(event, dict)
-            and str(event.get("type", "")).lower() in {"error", "exception"}
+            # bridge.error: a bridge fault in an engine callback (the game ran on).
+            and str(event.get("type", "")).lower() in {"error", "exception", "bridge.error"}
         ]
         return {"ok": True, "events": errors, "cursor": reply.get("cursor", cursor)}
     except Exception:
@@ -2434,6 +3061,8 @@ def wait_until(
 
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -2725,6 +3354,10 @@ def run_scenario(
                     raise RuntimeError(reply.get("error") or "click failed")
                 step_result["status"] = "passed"
                 step_result["clicked"] = reply.get("id") or reply.get("text")
+                if reply.get("nested_interaction"):
+                    # As for select_choice: the control's action opened a
+                    # nested interaction and is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click(%s)" % (step_result["clicked"],)
             elif action == "click_at":
                 coords = payload if isinstance(payload, dict) else {}
@@ -2738,6 +3371,9 @@ def run_scenario(
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error") or "click_at failed")
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # As for click: the action under the point is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click_at(%s,%s)" % (coords.get("x"), coords.get("y"))
             elif action == "advance":
                 # Schema: null, an integer >= 1, or {"count": integer >= 1}.
@@ -2804,6 +3440,11 @@ def run_scenario(
                 if not reply.get("ok", True) and reply.get("error"):
                     raise RuntimeError(reply.get("error"))
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # The choice's action opened a nested interaction and is
+                    # still running: the next steps act on that interaction,
+                    # and the choice completes only when it ends.
+                    step_result["nested_interaction"] = True
                 last_action = "select_choice"
             elif action == "capture":
                 label = "scenario-capture"
@@ -3237,6 +3878,8 @@ __all__ = [
     "game_state",
     "inspect_screen",
     "advance",
+    "observe",
+    "play",
     "control",
     "send_input",
     "saves",

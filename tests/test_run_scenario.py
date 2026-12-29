@@ -199,3 +199,36 @@ def test_run_scenario_set_writes_nothing_when_a_later_name_is_refused(monkeypatc
     assert result["failed"] == 1
     assert "a.b" in result["steps"][0]["error"]
     assert written == []
+
+
+def test_a_click_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
+    """A click step marks a still-running action the same way a choice step does."""
+    monkeypatch.setattr(live, "click_element", lambda path, **kwargs: {
+        "ok": True, "nested_interaction": True, "command": "click_element", "id": "map"})
+    result = live.run_scenario(str(tmp_path), steps=[{"click": {"element_id": "map"}}],
+                               capture_on_failure=False)
+    step = result["steps"][0]
+    assert step["status"] == "passed"
+    assert step["nested_interaction"] is True
+
+
+def test_a_click_at_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
+    """A coordinate click marks a still-running action as the named click does."""
+    monkeypatch.setattr(live, "click_at", lambda path, x, y, **kwargs: {
+        "ok": True, "nested_interaction": True, "command": "click_at"})
+    result = live.run_scenario(str(tmp_path), steps=[{"click_at": {"x": 10, "y": 20}}],
+                               capture_on_failure=False)
+    step = result["steps"][0]
+    assert step["status"] == "passed"
+    assert step["nested_interaction"] is True
+
+
+def test_a_choice_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
+    """The early reply means the choice's action is still running, not that it finished."""
+    monkeypatch.setattr(live, "select_choice", lambda path, **kwargs: {
+        "ok": True, "nested_interaction": True, "command": "select_choice"})
+    result = live.run_scenario(str(tmp_path), steps=[{"select_choice": "Open the map"}],
+                               capture_on_failure=False)
+    step = result["steps"][0]
+    assert step["status"] == "passed"
+    assert step["nested_interaction"] is True

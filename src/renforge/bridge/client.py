@@ -6,10 +6,12 @@ import base64
 import hashlib
 import socket
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from renforge.interaction import is_frame_descriptor
 from renforge.util.frames import (
     BRIDGE_REQUEST_MAX_BYTES,
     BRIDGE_RESPONSE_MAX_BYTES,
@@ -37,6 +39,10 @@ class BridgeProtocolError(BridgeError):
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class BridgeNotRunningError(BridgeProtocolError):
+    """No game is running for the project, or its bridge is still starting."""
 
 
 # reload_script() keeps the listener alive but aborts the in-flight one-shot
@@ -102,11 +108,50 @@ class BridgeConfig:
     timeout: float = 5.0
 
 
+def act_payload(
+    *,
+    interaction: int | None = None,
+    control_id: str | None = None,
+    text: str | None = None,
+    key: str | None = None,
+    hold: bool | None = None,
+    value: int | float | None = None,
+    x: int | float | None = None,
+    y: int | float | None = None,
+    drop: str | None = None,
+    session_id: str | None = None,
+    observation_id: str | None = None,
+    input_value: Any = None,
+    submit: Any = True,
+) -> dict[str, Any]:
+    """The bridge's ``act`` payload: every field given, under its wire name.
+
+    Only ``None`` is left out: ``hold=False`` is a key-up and ``drop=""`` a
+    release onto nothing, so both stay on the wire. A string
+    ``input_value`` may become text on the bridge, so it carries ``submit``
+    too.
+    """
+    payload = {name: item for name, item in {
+        "interaction": interaction, "id": control_id, "text": text, "key": key,
+        "hold": hold, "value": value, "x": x, "y": y, "drop": drop,
+        "session_id": session_id, "observation_id": observation_id,
+        "input": input_value,
+    }.items() if item is not None}
+    if text is not None or isinstance(input_value, str):
+        payload["submit"] = submit
+    return payload
+
+
 class BridgeClient:
     """Client speaking one-request-per-connection newline-delimited JSON."""
 
     def __init__(self, config: BridgeConfig):
         self._config = config
+
+    @property
+    def config(self) -> BridgeConfig:
+        """The bridge endpoint and token this client talks to."""
+        return self._config
 
     @classmethod
     def from_project(cls, project_root: str | Path, *, timeout: float = 5.0) -> "BridgeClient":
@@ -184,8 +229,9 @@ class BridgeClient:
 
         return response
 
-    def _checked(self, command: str, payload: dict[str, Any] | None = None) -> dict:
-        reply = self.request(command, payload)
+    def _checked(self, command: str, payload: dict[str, Any] | None = None, *, deadline: float | None = None) -> dict:
+        """``request`` that raises :class:`BridgeError` when the reply carries an error."""
+        reply = self.request(command, payload, deadline=deadline)
         if reply.get("error") is not None:
             raise BridgeError(f"bridge error on '{command}': {reply['error']}")
         return reply
@@ -200,6 +246,20 @@ class BridgeClient:
 
     def ping(self) -> dict:
         return self.request("ping")
+
+    def _refuse_unchecked_guard(self, capability: str) -> dict | None:
+        """A refusal when the running bridge does not name ``capability`` in its ping; else None.
+
+        A game process that renforge_launch reused can run a bridge from
+        before the guards: it ignores their fields and acts anyway, so a
+        guarded request must not reach it.
+        """
+        capabilities = self.ping().get("capabilities")
+        if isinstance(capabilities, list) and capability in capabilities:
+            return None
+        return {"ok": False, "error": "GUARD_UNSUPPORTED",
+                "detail": "the running game's bridge cannot check this guard; restart the game "
+                          "with renforge_launch to load the current bridge"}
 
     def session_info(self) -> dict:
         """``savedir``, ``home``, and every active ``save_locations`` entry of the running game."""
@@ -290,6 +350,88 @@ class BridgeClient:
         """Advance the current dialogue (posts a 'dismiss' event)."""
         return self._checked("advance")
 
+    def observe(self, *, screenshot: bool = False, deadline: float | None = None) -> dict:
+        """Return raw interaction records. The host classifies them."""
+        reply = self.request(
+            "observe",
+            {"screenshot": bool(screenshot)},
+            deadline=deadline,
+        )
+        return self._normalize_error_reply(reply)
+
+    def progression(self, action: str, operation_id: str, *, deadline: float | None = None, **options) -> dict:
+        """Start or stop an owned, leased native-skip operation.
+
+        ``options`` (``reason`` and the like) never replace the operation's
+        ``id``.
+        """
+        return self._normalize_error_reply(self.request("progression", {
+            **options, "action": action, "id": operation_id,
+        }, deadline=deadline))
+
+    def act(
+        self,
+        *,
+        interaction: int | None = None,
+        control_id: str | None = None,
+        text: str | None = None,
+        key: str | None = None,
+        hold: bool | None = None,
+        value: int | float | None = None,
+        x: int | float | None = None,
+        y: int | float | None = None,
+        drop: str | None = None,
+        session_id: str | None = None,
+        observation_id: str | None = None,
+        submit: bool = True,
+        input_value: Any = None,
+        deadline: float | None = None,
+    ) -> dict:
+        """Activate one control id, or post one physical key, on this interaction.
+
+        ``input_value`` is the single value the bridge interprets by control
+        type (text, bar value, viewport ``{"x", "y"}``, or drop target id).
+        """
+        payload = act_payload(
+            interaction=interaction, control_id=control_id, text=text, key=key, hold=hold, value=value,
+            x=x, y=y, drop=drop, session_id=session_id, observation_id=observation_id,
+            input_value=input_value, submit=submit,
+        )
+        return self.send_act(payload, deadline=deadline)
+
+    def send_act(self, payload: Mapping[str, Any], *, deadline: float | None = None) -> dict:
+        """Send one act request with *payload* exactly as given.
+
+        For a caller that built and validated the payload itself; the keys are
+        the bridge's (``id``, ``input``, ``submit`` and so on, as :meth:`act`
+        builds them). The reply follows :meth:`act`'s contract: an error the
+        bridge did not mark ``ok: false`` leaves the outcome unknown.
+        """
+        reply = self.request("act", dict(payload), deadline=deadline)
+        if reply.get("error") is not None and reply.get("ok") is not False:
+            return {**reply, "ok": False, "action_outcome": "unknown", "retry_safe": False}
+        return self._normalize_error_reply(reply)
+
+    def dismiss_if(self, *, interaction: int, session_id: str | None = None, observation_id: str | None = None,
+                   past_optional_controls: bool = False, allow_pause: bool = False,
+                   deadline: float | None = None) -> dict:
+        """Post dismiss only when this interaction still listens for it.
+
+        ``past_optional_controls`` dismisses a line even when buttons are shown
+        beside it, as a reader clicking the line would. ``allow_pause`` also
+        accepts a frame that is unstable only because a pause is pending.
+        """
+        payload: dict[str, Any] = {"interaction": interaction}
+        if past_optional_controls:
+            payload["past_optional_controls"] = True
+        if allow_pause:
+            payload["allow_pause"] = True
+        if session_id is not None:
+            payload["session_id"] = session_id
+        if observation_id is not None:
+            payload["observation_id"] = observation_id
+        return self._normalize_error_reply(self.request("dismiss_if", payload, deadline=deadline))
+
     def control(
         self,
         action: str,
@@ -348,12 +490,14 @@ class BridgeClient:
         """Return named save slots with compact metadata and no screenshots."""
         return self._normalize_error_reply(self.request("list_slots", {"regexp": regexp}))
 
-    def poll_events(self, since: int = 0) -> dict:
+    def poll_events(self, since: int = 0, *, deadline: float | None = None) -> dict:
         """Return pushed events with ``seq > since`` plus the current cursor.
 
-        Reply shape: ``{"events": [...], "cursor": <int>}``.
+        Reply shape: ``{"events": [...], "cursor": <int>, "oldest_cursor":
+        <int>, "truncated": <bool>}``; ``truncated`` is true when events after
+        ``since`` already left the bridge's bounded buffer.
         """
-        return self._checked("poll_events", {"since": since})
+        return self._checked("poll_events", {"since": since}, deadline=deadline)
 
     def list_choices(self) -> list[dict[str, Any]]:
         """Return textual focusables as ``index``, ``text``, and ``screen``."""
@@ -363,9 +507,35 @@ class BridgeClient:
         """Return visible controls backed by the active Ren'Py menu's ``items``."""
         return self._checked("list_menu_choices")["choices"]
 
-    def select_choice(self, text: str | None = None, index: int | None = None) -> dict:
-        """Select a menu option by visible text (preferred) or by index."""
-        return self._checked("select_choice", {"text": text, "index": index})
+    def list_menu_choices_info(self) -> dict[str, Any]:
+        """Return the menu ``choices`` with the ``observation_id`` of the frame they were listed from.
+
+        Passed to :meth:`select_choice` with a listed ``index``, that id makes
+        the bridge refuse the index once the frame changed.
+        """
+        return self._checked("list_menu_choices")
+
+    def select_choice(self, text: str | None = None, index: int | None = None,
+                      *, interaction: int | None = None, session_id: str | None = None,
+                      observation_id: str | None = None) -> dict:
+        """Select a current choice, optionally guarded by an observation identity.
+
+        A refusal (no match, an ambiguous caption, a disabled or covered
+        choice, a stale guard) is returned as ``{"ok": False, "error": ...}``
+        rather than raised, so callers must check ``ok``. A guarded selection
+        to a bridge that cannot check its guards is refused with
+        ``GUARD_UNSUPPORTED`` before anything is sent; an unguarded one works
+        with any bridge.
+        """
+        guards = {key: value for key, value in dict(interaction=interaction,
+                  session_id=session_id, observation_id=observation_id).items() if value is not None}
+        if guards:
+            refusal = self._refuse_unchecked_guard("select_choice_guards")
+            if refusal is not None:
+                return refusal
+        payload = {"text": text, "index": index}
+        payload.update(guards)
+        return self._normalize_error_reply(self.request("select_choice", payload))
 
     def list_ui_elements(
         self,
@@ -623,17 +793,34 @@ class BridgeClient:
         expected_screenshot: str | dict[str, Any] | None = None,
         expected_state: dict[str, Any] | None = None,
         expected_screenshot_hash: str | None = None,
-        expected_frame_id: str | None = None,
+        expected_frame_id: str | dict[str, Any] | None = None,
         coordinate_space: str = "logical",
     ) -> dict:
         """Click screen coordinates, optionally guarded by frame/state.
 
         ``expected_screenshot`` may be a SHA-256 digest (or a bridge screenshot
-        guard object containing ``sha256``/``base64``), while
-        ``expected_state`` is a subset of ``get_state()`` that must still
+        guard object containing ``sha256``/``base64``). ``expected_frame_id``
+        may also be an observation's ``frame`` descriptor, which the bridge
+        checks against the session and capture size; screenshot coordinates
+        then refer to the image observe delivered. ``expected_state`` is a subset of ``get_state()`` that must still
         match. A failed guard returns ``{"ok": False, "error": ...}`` and no
-        click is sent to Ren'Py.
+        click is sent to Ren'Py. A frame descriptor cannot be combined with
+        ``expected_screenshot`` or ``expected_screenshot_hash``: it also sets
+        the coordinate space, so the combination is refused rather than one
+        guard silently dropped. A descriptor, in either field, sent to a
+        bridge that cannot check it is refused with ``GUARD_UNSUPPORTED``.
         """
+        is_descriptor = is_frame_descriptor(expected_frame_id)
+        if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
+            return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
+                                          "with expected_screenshot or expected_screenshot_hash"}
+        if is_descriptor or is_frame_descriptor(expected_screenshot):
+            # The bridge takes a descriptor from either field.
+            # An older bridge takes a descriptor for a hash guard: it checks
+            # neither the session nor the delivered size.
+            refusal = self._refuse_unchecked_guard("click_at_frame_descriptor")
+            if refusal is not None:
+                return refusal
         payload: dict[str, Any] = {
             "x": x,
             "y": y,
