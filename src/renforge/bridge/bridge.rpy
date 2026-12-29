@@ -26,8 +26,10 @@ init python:
     import hashlib
     import hmac as _hmac
     import json
+    import math
     import os
     import queue
+    import re
     import socket
     import struct
     import sys
@@ -52,6 +54,14 @@ init python:
     _renforge_runtime = sys.modules["_renforge_runtime"]
     if not hasattr(_renforge_runtime, "bridge"):
         _renforge_runtime.bridge = None
+
+    # Replaced with the canonical module source by launcher.bridge_payload().
+    # Execute in a normal module: game store names and rollback cannot replace
+    # its builtins, imports, or predicate globals.
+    _renforge_runtime.interaction = types.ModuleType("_renforge_interaction")
+    sys.modules["_renforge_interaction"] = _renforge_runtime.interaction
+    exec(compile("__RENFORGE_INTERACTION_SOURCE__", "renforge/interaction.py", "exec"),
+         _renforge_runtime.interaction.__dict__)
 
     # The plain object: `object` in init python is Ren'Py's RevertableObject,
     # whose changes go into the rollback log, and saving would then pickle the
@@ -90,7 +100,13 @@ init python:
             self.prev_afm = None
             self.prev_history_index = None
             self.interaction_counter = 0
+            # ui.interact generation: control discovery caches per interaction
+            # and a pending pointer click is dropped when it changes. This is not
+            # interaction_counter, which is only a correlation id for business events.
+            self.observe_generation = 0
             self._skip_reason_hint = None
+            self.pointer_click = None
+            self.current_request = None
 
         def push_event(self, kind, data):
             self.event_seq += 1
@@ -699,7 +715,150 @@ init python:
             getattr(getattr(widget, "__class__", None), "__name__", "unknown"),
         )
 
+    def _renforge_input_char_allowed(widget, character):
+        """Whether the Input's ``allow`` and ``exclude`` (strings or regexes) let ``character`` in."""
+        allow = getattr(widget, "allow", None)
+        exclude = getattr(widget, "exclude", None)
+        if allow:
+            search = getattr(allow, "search", None)
+            if callable(search):
+                if search(character) is None:
+                    return False
+            elif character not in allow:
+                return False
+        if exclude:
+            search = getattr(exclude, "search", None)
+            if callable(search):
+                if search(character) is not None:
+                    return False
+            elif character in exclude:
+                return False
+        return True
+
+    def _renforge_input_filtered(widget, text):
+        """``text`` as the Input would keep it when typed: allow, exclude, length."""
+        # Input.event applies the limit with `if self.length:`, so 0 and None
+        # both mean no limit.
+        length = getattr(widget, "length", None)
+        if isinstance(length, bool) or not isinstance(length, builtins.int) or length <= 0:
+            length = None
+        accepted = ""
+        for character in text:
+            if not _renforge_input_char_allowed(widget, character):
+                continue
+            accepted += character
+            if length is not None and len(accepted) >= length:
+                break
+        return accepted
+
+    def _renforge_replace_input_text(widget, text):
+        """Put `text` in the field, dropping whatever was already there.
+
+        Returns the stored string, False when the field rejects it (a field
+        the game made not editable rejects any text), or None when this
+        widget has no Ren'Py input value to replace. An error from the game's
+        own callback (the InputValue's ``set_text``, which ``update_text``
+        runs) propagates, so the reply names it.
+        """
+        # update_text(..., True) would make an inactive field editable.
+        if not getattr(widget, "editable", True):
+            return False
+        filtered = _renforge_input_filtered(widget, text)
+        if text and not filtered:
+            return False
+        update = getattr(widget, "update_text", None)
+        if callable(update):
+            previous_content = getattr(widget, "content", None)
+            previous_caret = getattr(widget, "caret_pos", None)
+            try:
+                widget.caret_pos = len(filtered)
+            except Exception:
+                pass
+            try:
+                try:
+                    update(filtered, True, True)
+                except TypeError as exc:
+                    # Retry without check_size only when the call itself was
+                    # refused: that TypeError has no frame inside update_text.
+                    # Ren'Py's Input takes check_size on every supported 8.x.
+                    traceback = exc.__traceback__
+                    if traceback is None or traceback.tb_next is not None:
+                        raise
+                    update(filtered, True)
+            except Exception:
+                # update_text shows and stores the new content before it runs
+                # the game's setter, and skips the setter when content is
+                # unchanged; put the old text back so a retry runs the setter
+                # again. Content and caret go back first, so redrawing the old
+                # text is no change and runs no setter.
+                try:
+                    widget.content = previous_content
+                    widget.caret_pos = previous_caret
+                except Exception:
+                    pass
+                else:
+                    if isinstance(previous_content, builtins.str):
+                        try:
+                            update(previous_content, True)
+                        except Exception:
+                            pass
+                raise
+            current = getattr(widget, "content", None)
+            if current != filtered:
+                return False
+            return filtered
+        value = getattr(widget, "value", None)
+        set_text = getattr(value, "set_text", None) if value is not None else None
+        if not callable(set_text):
+            return None
+        set_text(filtered)
+        try:
+            widget.content = filtered
+        except Exception:
+            pass
+        try:
+            widget.caret_pos = len(filtered)
+        except Exception:
+            pass
+        return filtered
+
+    def _renforge_post_key(keycode, hold=None, text=""):
+        """Post a physical key: down and up, or only down (``hold`` True) or up (False).
+
+        Returns the phases posted, as "keydown"/"keyup".
+        """
+        # A keyboard's key-down carries the character it types, and Ren'Py
+        # matches a bare `key "d"` binding on that character.
+        phases = (pygame.KEYDOWN, pygame.KEYUP) if hold is None else ((pygame.KEYDOWN,) if hold else (pygame.KEYUP,))
+        for phase in phases:
+            pygame.event.post(pygame.event.Event(phase, {
+                "key": keycode, "mod": getattr(pygame, "KMOD_NONE", 0),
+                "unicode": text if phase == pygame.KEYDOWN else "", "repeat": 0,
+            }))
+        return ["keydown" if phase == pygame.KEYDOWN else "keyup" for phase in phases]
+
+
+    def _renforge_type_input(widget, text, submit):
+        """Type ``text`` into an input: replace its contents (filtered) or post the characters, then submit."""
+        replaced = _renforge_replace_input_text(widget, text)
+        if replaced is False:
+            return {"ok": False, "error": "text_rejected"}
+        if replaced is None:
+            for character in text:
+                pygame.event.post(pygame.event.Event(pygame.TEXTINPUT, {"text": character}))
+            stored = text
+        else:
+            stored = replaced
+        if submit:
+            renpy.exports.queue_event("input_enter")
+        result = {"ok": True, "characters": len(stored), "submitted": submit}
+        if replaced is not None:
+            result["replaced"] = True
+        return result
+
+
     def _renforge_h_send_input(payload):
+        """Send exactly one text, named key, scroll, or drag input to the running game."""
         payload = payload or {}
         supplied = [
             name
@@ -724,20 +883,12 @@ init python:
                 return {"ok": False, "error": "text must be a string"}
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
-            _focused, focus_error = _renforge_focused_input()
+            focused, focus_error = _renforge_focused_input()
             if focus_error is not None:
                 return {"ok": False, "error": focus_error}
-            for character in text:
-                event = pygame.event.Event(pygame.TEXTINPUT, {"text": character})
-                pygame.event.post(event)
-            if submit:
-                renpy.exports.queue_event("input_enter")
-            return {
-                "ok": True,
-                "mode": "text",
-                "characters": len(text),
-                "submitted": submit,
-            }
+            result = _renforge_type_input(focused, text, submit)
+            result["mode"] = "text"
+            return result
 
         if supplied[0] == "key":
             key = payload.get("key")
@@ -763,13 +914,7 @@ init python:
                 }
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
-            mod = getattr(pygame, "KMOD_NONE", 0)
-            for event_type in (pygame.KEYDOWN, pygame.KEYUP):
-                event = pygame.event.Event(
-                    event_type,
-                    {"key": keycode, "mod": mod, "unicode": "", "repeat": 0},
-                )
-                pygame.event.post(event)
+            _renforge_post_key(keycode)
             return {"ok": True, "mode": "key", "key": key, "keycode": keycode}
 
 
@@ -802,18 +947,19 @@ init python:
                 ):
                     return {"ok": False, "error": "drag points must be numeric"}
                 try:
-                    point_x = int(round(float(raw_x)))
-                    point_y = int(round(float(raw_y)))
+                    exact_x, exact_y = float(raw_x), float(raw_y)
+                    point_x, point_y = int(round(exact_x)), int(round(exact_y))
                 except (TypeError, ValueError, OverflowError):
                     return {"ok": False, "error": "drag points must be numeric"}
                 if point_x < 0 or point_y < 0:
                     return {"ok": False, "error": "drag coordinates must be non-negative"}
+                # Screenshot bounds are checked on the exact point, before rounding.
                 point_x, point_y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-                    point_x, point_y, coordinate_space, frame_data
+                    exact_x, exact_y, coordinate_space, frame_data
                 )
                 if coordinate_error is not None:
                     return {"ok": False, "error": coordinate_error}
-                logical_points.append([point_x, point_y])
+                logical_points.append([int(round(point_x)), int(round(point_y))])
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
             interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -896,7 +1042,8 @@ init python:
             raw_x, raw_y = scroll.get("x"), scroll.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "scroll requires numeric x and y"}
         if x < 0 or y < 0:
@@ -927,11 +1074,13 @@ init python:
         frame_data = None
         if coordinate_space == "screenshot":
             frame_data = renpy.screenshot_to_bytes(None)
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
         if pygame is None:
             return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
         interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1402,18 +1551,90 @@ init python:
         except Exception:
             return None
 
-    def _renforge_focus_text(widget):
-        """Best-effort accessible text for a Ren'Py focus widget.
+    def _renforge_transform_hides(node):
+        """A transform that currently draws nothing (alpha or zoom at 0)."""
+        if not isinstance(node, getattr(getattr(renpy.display, "transform", None), "Transform", ())):
+            return False
+        for name in ("alpha", "zoom", "xzoom", "yzoom"):
+            try:
+                value = getattr(node, name)
+            except Exception:
+                continue
+            if isinstance(value, (builtins.int, builtins.float)) and not isinstance(value, bool) and value == 0:
+                return True
+        return False
 
-        Ren'Py 8.5 changed ``Displayable._tts_all`` to require a ``raw``
-        boolean (``_tts_all(self, raw: bool)``). Calling it with no arguments
-        raises ``TypeError``, which earlier code swallowed — every button then
-        looked unlabeled and choice selection / autopilot went blind. Prefer
-        the 8.5 contract (``raw=False`` = spoken text); fall back to a no-arg
-        call only for older displayables / ``get_text``.
+
+    def _renforge_child_text(widget):
+        """Visible label: the Text displayables inside a control, in order."""
+        parts = []
+        stack = [widget]
+        seen = set()
+        while stack and len(seen) < 64:
+            node = stack.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            # Like Ren'Py's self-voicing, nested controls keep their own text.
+            if node is not widget and getattr(node, "focusable", None):
+                continue
+            # Text the game keeps hidden (a hover card at alpha 0) is not
+            # part of the label.
+            if _renforge_transform_hides(node):
+                continue
+            if node.__class__.__name__ == "Text":
+                text = _renforge_control_text_string(node)
+                if text:
+                    parts.append(text)
+                continue
+            visit = getattr(node, "visit", None)
+            try:
+                children = visit() if callable(visit) else ()
+            except Exception:
+                children = ()
+            stack.extend(reversed([child for child in children or () if child is not None]))
+        return " ".join(parts)
+
+    def _renforge_tts_marks_selected(widget):
+        """Whether ``Button._tts_all`` added " selected" to this widget's label.
+
+        Ren'Py 8.5+ adds it when the style prefix is ``selected_``; older
+        engines when ``is_selected()``. From 8.2 only when the alt is the
+        default hover alt. Any other " selected" belongs to the alt text.
+        """
+        style = getattr(widget, "style", None)
+        hover_alt = getattr(style, "_hover_alt", None)
+        if callable(hover_alt):
+            try:
+                if getattr(style, "alt", None) != hover_alt():
+                    return False
+            except Exception:
+                pass
+        prefix = getattr(style, "prefix", None)
+        if isinstance(prefix, builtins.str):
+            return prefix.startswith("selected_")
+        is_selected = getattr(widget, "is_selected", None)
+        if callable(is_selected):
+            try:
+                return bool(is_selected())
+            except Exception:
+                return False
+        return False
+
+    def _renforge_focus_text(widget):
+        """Best-effort label for a Ren'Py focus widget.
+
+        Prefer the control's own Text children. Self-voicing text
+        (``_tts_all``) appends state words such as "selected" and "bar", so it
+        is only the fallback, with those words removed. Ren'Py 8.5 requires
+        ``_tts_all(raw)``; older engines take no argument.
         """
         if widget is None:
             return ""
+        if widget.__class__.__name__ != "Text":
+            text = _renforge_child_text(widget)
+            if text:
+                return text
         text = None
         for method_name in ("_tts_all", "get_text"):
             method = getattr(widget, method_name, None)
@@ -1431,6 +1652,27 @@ init python:
                 continue
             if text:
                 break
+        if isinstance(text, builtins.str):
+            translate = getattr(getattr(renpy, "minstore", None), "__", None)
+
+            def suffixes(word):
+                words = {word}
+                try:
+                    words.add(str(translate(word)) if callable(translate) else word)
+                except Exception:
+                    pass
+                return words
+
+            if widget.__class__.__name__ == "Bar":
+                for word in suffixes("bar"):
+                    if word and text.endswith(word):
+                        text = text[:-len(word)]
+                        break
+            elif _renforge_tts_marks_selected(widget):
+                for word in suffixes("selected"):
+                    if word and text.endswith(" " + word):
+                        text = text[:-len(word) - 1]
+                        break
         if text is None:
             for attr_name in ("text", "label", "caption", "value"):
                 value = getattr(widget, attr_name, None)
@@ -1515,31 +1757,9 @@ init python:
                 if value:
                     return value
         return None
-    def _renforge_named_focus_id(screen_name, widget, cache):
-        if not screen_name or widget is None:
-            return None
-        widget_ids = cache.get(screen_name)
-        if widget_ids is None:
-            widget_ids = {}
-            try:
-                screen = renpy.get_screen(screen_name)
-                named_widgets = getattr(screen, "widgets", None) or {}
-                for name, named_widget in named_widgets.items():
-                    widget_ids.setdefault(id(named_widget), str(name))
-            except Exception:
-                pass
-            cache[screen_name] = widget_ids
-        for candidate in (widget, getattr(widget, "child", None)):
-            if candidate is not None:
-                widget_id = widget_ids.get(id(candidate))
-                if widget_id:
-                    return widget_id
-        return None
-
-
 
     def _renforge_focus_action_name(focus, widget):
-        """Best-effort human/action name for a focusable control."""
+        """Action class name, as UI-element ids (``screen.Action``) use it."""
         for owner in (widget, focus):
             if owner is None:
                 continue
@@ -1547,18 +1767,49 @@ init python:
                 value = getattr(owner, attr_name, None)
                 if value is None:
                     continue
-                # Flatten single-item lists of actions.
-                if isinstance(value, (list, tuple)) and len(value) == 1:
+                if isinstance(value, (builtins.list, tuple)) and len(value) == 1:
                     value = value[0]
                 try:
-                    if hasattr(value, "__class__"):
-                        name = getattr(value.__class__, "__name__", None)
-                        if name and name not in ("list", "tuple", "object"):
-                            return str(name)
+                    name = getattr(value.__class__, "__name__", None)
+                    if name and name not in ("list", "tuple", "object", "RevertableList"):
+                        return str(name)
                     return str(value)
                 except Exception:
                     continue
         return None
+
+    def _renforge_ui_element_ids(pairs):
+        """Give each control its UI-element id, keeping its canonical id in ``control_id``.
+
+        list_ui_elements, click_element, hover_element, scene_tree, and
+        hit_test name a control by an explicit id, else the screen's widget
+        name, else screen.Action, else screen.text, else screen:role:text,
+        with "#2", "#3" on repeats. The canonical screen/... id from
+        ``assign_control_ids`` is kept in ``control_id``.
+        """
+        used = {}
+        for ordinal, (focus, record) in enumerate(pairs):
+            widget = getattr(focus, "widget", None)
+            screen = record.get("screen")
+            text = record.get("text")
+            role = record.get("role") or record.get("type")
+            element_id = _renforge_explicit_focus_id(focus, widget) or record.get("widget_id")
+            if not element_id:
+                action = _renforge_focus_action_name(focus, widget)
+                if screen and action:
+                    element_id = "%s.%s" % (screen, action)
+                elif screen and text:
+                    element_id = "%s.%s" % (screen, text)
+                else:
+                    element_id = "%s:%s:%s" % (screen or "screen", role, text or ordinal)
+            element_id = _renforge_scene_string(element_id, _RENFORGE_SCENE_MAX_ID_CHARS)
+            count = used.get(element_id, 0)
+            used[element_id] = count + 1
+            if count:
+                element_id = "%s#%s" % (element_id, count + 1)
+            record["control_id"] = record.get("id")
+            record["id"] = element_id
+        return pairs
 
     def _renforge_focus_zorder(focus, widget, ordinal):
         for owner in (widget, focus):
@@ -1585,165 +1836,299 @@ init python:
             return False
         return left <= x < left + width and top <= y < top + height
 
-    def _renforge_mark_coverage(elements):
-        """Annotate each element with whether a higher-z control covers its center."""
-        # elements is a list of (focus, element) sorted by focus list order.
-        for index, (_focus, element) in enumerate(elements):
-            center = element.get("center") or {}
-            try:
-                cx = int(center.get("x"))
-                cy = int(center.get("y"))
-            except (TypeError, ValueError, OverflowError):
-                element["covered"] = False
-                element["clickable"] = bool(element.get("enabled", True)) and bool(element.get("visible", True))
+    def _renforge_engine_modal_blocked(owner, inventory, point=None):
+        """Whether a modal screen hides ``owner``, by Ren'Py's own rule.
+
+        ``Render.take_focuses`` walks renders in draw order; a modal render
+        drops every focus collected before it (a ``"window"`` modal only those
+        inside its rectangle). Apply that to where ``owner`` was drawn. A
+        widget drawn in several places is hidden only if every copy is.
+        With ``point`` (x, y), ask instead whether a later modal takes that
+        point from ``owner``, judging only the copies drawn at that point.
+        Returns None when there is no completed render to judge from, or no
+        copy of ``owner`` was drawn at ``point``.
+        """
+        geometry = inventory["geometry"]
+        if not geometry.get("available"):
+            return None
+        occurrences = geometry["occurrences"].get(id(owner)) or ()
+        if point is not None:
+            # A copy elsewhere, drawn after the modal, does not free this point.
+            occurrences = [item for item in occurrences
+                           if _renforge_bounds_contain(item.get("bounds") or {}, point[0], point[1])]
+        if not occurrences:
+            return None
+        modals = geometry.get("modals") or ()
+
+        def inside(inner, outer):
+            return (inner is not None and outer is not None
+                    and inner["x"] >= outer["x"] and inner["y"] >= outer["y"]
+                    and inner["x"] + inner["width"] <= outer["x"] + outer["width"]
+                    and inner["y"] + inner["height"] <= outer["y"] + outer["height"])
+
+        def hidden(occurrence):
+            path = tuple(occurrence.get("render_path") or ())
+            for modal_path, kind, rect in modals:
+                # Drawn before it, an ancestor of it, or inside it: no effect.
+                if modal_path <= path or modal_path[:len(path)] == path:
+                    continue
+                if kind == "full":
+                    return True
+                if point is None and inside(occurrence.get("bounds"), rect):
+                    return True
+                if point is not None and rect is not None and (
+                        rect["x"] <= point[0] < rect["x"] + rect["width"]
+                        and rect["y"] <= point[1] < rect["y"] + rect["height"]):
+                    return True
+            return False
+
+        return all(hidden(item) for item in occurrences)
+
+    def _renforge_render_hit(x, y):
+        """What a real click would focus at this point.
+
+        Returns ``"unavailable"`` when the last screen render is missing,
+        ``"none"`` when the point hits nothing, ``"modal"`` when a modal
+        render grabs the point, or ``("displayable", widget)``.
+        """
+        render_mod = getattr(getattr(renpy, "display", None), "render", None)
+        screen_render = getattr(render_mod, "screen_render", None)
+        if screen_render is None:
+            return "unavailable"
+        method = getattr(screen_render, "focus_at_point", None)
+        if not callable(method):
+            return "unavailable"
+        try:
+            hit = method(int(x), int(y), None)
+        except Exception as exc:
+            if type(exc).__name__ == "IgnoreLayers":
+                return "modal"
+            return "unavailable"
+        if hit is None:
+            return "none"
+        modal = getattr(render_mod, "Modal", None)
+        if modal is not None and hit is modal:
+            return "modal"
+        if isinstance(hit, tuple) and hit:
+            return ("displayable", hit[0])
+        widget = getattr(hit, "widget", None)
+        if widget is not None:
+            return ("displayable", widget)
+        return "none"
+
+    # Where a click is tried on a control, in order: the center, then the
+    # corners and edge midpoints, for a control partly behind another screen
+    # or with a transparent middle. Probing stops at the first point that
+    # reaches the control, so most controls cost one engine hit test.
+    _RENFORGE_PROBE_POINTS = ((0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9),
+                              (0.9, 0.9), (0.5, 0.1), (0.5, 0.9), (0.1, 0.5), (0.9, 0.5))
+
+    # Hit tests for one grid over the focus-masked buttons that no probe
+    # reached (a full-screen button whose mask is one photo). It runs once per
+    # completed render and is cached; on a 1920x1080 screen it tests a point about
+    # every 55 px. One hit test costs about 50 microseconds.
+    _RENFORGE_MASK_SCAN_POINTS = 700
+
+
+    def _renforge_point_candidates(bounds):
+        """The probe points inside ``bounds``, in ``_RENFORGE_PROBE_POINTS`` order."""
+        if not bounds or bounds.get("width", 0) <= 0 or bounds.get("height", 0) <= 0:
+            return []
+        x, y, w, h = (bounds[key] for key in ("x", "y", "width", "height"))
+        return [(int(x+min(w-1, w*px)), int(y+min(h-1, h*py))) for px, py in _RENFORGE_PROBE_POINTS]
+
+
+    def _renforge_engine_focus_ids():
+        """``id()`` of every widget in Ren'Py's own focus list."""
+        focus_module = getattr(renpy.display, "focus", None)
+        return {id(getattr(focus, "widget", None))
+                for focus in getattr(focus_module, "focus_list", ()) or ()}
+
+
+    def _renforge_has_focus_mask(widget):
+        """Whether the widget's style sets a focus mask (only its opaque part is clickable)."""
+        try:
+            mask = getattr(getattr(widget, "style", None), "focus_mask", None)
+        except Exception:
+            return False
+        return mask is not None and mask is not False
+
+
+    def _renforge_scan_focus_masks(pending):
+        """Find where focus-masked buttons can be clicked.
+
+        A focus mask makes only the opaque part of a button clickable (a photo
+        on a full-screen board), so the fixed probes can miss it. One grid of
+        engine hit tests over their bounds finds each button's region.
+        """
+        # Scan once per completed render: listing again before Ren'Py draws
+        # another frame reuses what the scan found. A mask can change shape
+        # within one interaction, so a new frame scans again. The cache holds
+        # the frame itself, so a later frame cannot reuse its id().
+        bridge = _renforge_runtime.bridge
+        generation = getattr(bridge, "observe_generation", None)
+        frame = getattr(getattr(getattr(renpy, "display", None), "render", None), "screen_render", None)
+        cache = getattr(_renforge_runtime, "mask_scan", None)
+        if not cache or cache[0] != generation or cache[1] is not frame:
+            cache = (generation, frame, {})
+            _renforge_runtime.mask_scan = cache
+        known = cache[2]
+        fresh = []
+        for widget, element in pending:
+            key = (id(widget), tuple(element["bounds"][k] for k in ("x", "y", "width", "height")))
+            if key in known:
+                if known[key] is not None:
+                    element.update(known[key])
+                    element.pop("coverage_reason", None)
+            else:
+                fresh.append((widget, element, key))
+        if not fresh:
+            return
+        pending = [(widget, element) for widget, element, _key in fresh]
+        boxes = [element["bounds"] for _widget, element in pending]
+        x0 = min(box["x"] for box in boxes)
+        y0 = min(box["y"] for box in boxes)
+        x1 = max(box["x"] + box["width"] for box in boxes)
+        y1 = max(box["y"] + box["height"] for box in boxes)
+        step = max(8, int(((x1 - x0) * (y1 - y0) / float(_RENFORGE_MASK_SCAN_POINTS)) ** 0.5) + 1)
+        found = {id(widget): [] for widget, _element in pending}
+        for y in range(y0 + step // 2, y1, step):
+            for x in range(x0 + step // 2, x1, step):
+                hit = _renforge_render_hit(x, y)
+                if hit == "unavailable":
+                    return
+                if isinstance(hit, tuple) and id(hit[1]) in found:
+                    found[id(hit[1])].append((x, y))
+        for widget, element, key in fresh:
+            points = found[id(widget)]
+            known[key] = None
+            if not points:
                 continue
-            covered = False
-            for later_focus, later in elements[index + 1 :]:
-                bounds = later.get("bounds") or {}
-                if _renforge_bounds_contain(bounds, cx, cy):
-                    covered = True
+            cx = sum(x for x, _y in points) / float(len(points))
+            cy = sum(y for _x, y in points) / float(len(points))
+            px, py = min(points, key=lambda point: (point[0] - cx) ** 2 + (point[1] - cy) ** 2)
+            # The region the mask leaves clickable, not the whole button. A
+            # grid step out from the outermost hits encloses it.
+            left = max(element["bounds"]["x"], min(x for x, _y in points) - step)
+            top = max(element["bounds"]["y"], min(y for _x, y in points) - step)
+            right = min(element["bounds"]["x"] + element["bounds"]["width"], max(x for x, _y in points) + step)
+            bottom = min(element["bounds"]["y"] + element["bounds"]["height"], max(y for _x, y in points) + step)
+            element["bounds"] = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+            element["click_point"] = {"x": px, "y": py}
+            element["covered"] = False
+            element["clickable"] = bool(element.get("enabled", True)) and element.get("visible") is not False
+            element.pop("coverage_reason", None)
+            known[key] = {name: element[name] for name in ("bounds", "click_point", "covered", "clickable")}
+
+
+    def _renforge_mark_coverage(elements, inventory=None):
+        """Ask the engine's click hit test which controls a click would reach.
+
+        ``focus_at_point`` applies layer order, modal screens, and focus masks.
+        Without a completed render, the engine focus list, which already drops
+        controls behind a full modal, is the remaining evidence.
+        """
+        focusable = _renforge_engine_focus_ids()
+        masked = []
+        for focus, element in elements:
+            widget = getattr(focus, "widget", None)
+            enabled = bool(element.get("enabled", True))
+            if element.get("semantic"):
+                # Semantic operations bypass the pointer, so a probe cannot
+                # tell whether a modal screen above blocks them.
+                owner = widget if widget is not None else getattr(focus, "screen", None)
+                blocked = (_renforge_engine_modal_blocked(owner, inventory)
+                           if inventory is not None and owner is not None else None)
+                element["covered"] = bool(blocked)
+                element["clickable"] = enabled and not blocked
+                continue
+            hits = []
+            point = None
+            for candidate in _renforge_point_candidates(element.get("bounds")):
+                hit = _renforge_render_hit(*candidate)
+                hits.append(hit)
+                if isinstance(hit, tuple) and hit[1] is widget:
+                    point = candidate
                     break
+                if hit == "unavailable":
+                    break
+            if point is not None:
+                element["click_point"] = {"x": point[0], "y": point[1]}
+                covered = False
+            elif "modal" in hits and not (
+                    # A miss inside the widget's own modal screen: the screen
+                    # grabbed a point the widget's focus mask left open
+                    # (full-screen masked buttons).
+                    widget is not None and inventory is not None
+                    and _renforge_engine_modal_blocked(widget, inventory) is False):
+                covered = True
+            elif not hits or hits[0] == "unavailable":
+                covered = False if widget is None or id(widget) in focusable else None
+            elif not enabled:
+                covered = False
+            else:
+                covered = None
+                element["coverage_reason"] = "no eligible point proven by bounded focus probes"
+                if _renforge_has_focus_mask(widget):
+                    masked.append((widget, element))
             element["covered"] = covered
-            element["clickable"] = (
-                bool(element.get("enabled", True))
-                and bool(element.get("visible", True))
-                and not covered
-            )
+            element["clickable"] = enabled and element.get("visible") is not False and covered is False
+        if masked:
+            _renforge_scan_focus_masks(masked)
         return elements
 
-    def _renforge_focusable_elements(max_items=None, max_text_chars=None):
-        """Return ``(focus, element)`` pairs for visible focus rectangles.
+    def _renforge_focusable_elements(max_items=None, max_text_chars=None, inventory=None):
+        """``(focus, element)`` pairs for every current control, with UI-element ids.
 
-        ``focus_list`` is Ren'Py's authoritative list of controls that can
-        receive pointer/keyboard focus.  It already excludes hidden screens;
-        zero-sized and off-layout entries are omitted here.  IDs prefer an
-        explicit ``mcp_id`` / widget id, then ``screen.action`` form, then a
-        deterministic synthetic path so an agent can list and immediately click.
+        ``max_items`` keeps the first ones; ``max_text_chars`` truncates text
+        fields (the raw type and screen stay in ``_raw_type`` and
+        ``_raw_screen``). ``inventory`` reuses a scene inventory already built.
         """
-        elements = []
-        used_ids = {}
-        named_widget_ids = {}
+        pairs, _truncated = _renforge_control_focus_pairs(inventory)
+        _renforge_ui_element_ids(pairs)
+        if max_items is not None:
+            pairs = pairs[:max_items]
+        if max_text_chars is not None:
+            for _focus, record in pairs:
+                record["_raw_type"] = record.get("type")
+                record["_raw_screen"] = record.get("screen")
+                for key in ("text", "screen", "type", "action"):
+                    record[key] = _renforge_scene_string(record.get(key), max_text_chars)
+        return pairs
+
+    def _renforge_has_focus_rect(focus):
+        """Whether ``focus`` has the positive focus rectangle select_choice and click_element click."""
         try:
-            focus_list = renpy.display.focus.focus_list
-        except Exception:
-            return elements
-        for ordinal, focus in enumerate(focus_list):
-            if max_items is not None and len(elements) >= max_items:
-                break
-            x = getattr(focus, "x", None)
-            y = getattr(focus, "y", None)
-            w = getattr(focus, "w", None)
-            h = getattr(focus, "h", None)
-            if x is None or y is None or w is None or h is None:
-                continue
-            try:
-                x, y, w, h = int(x), int(y), int(w), int(h)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if w <= 0 or h <= 0:
-                continue
+            int(focus.x)
+            int(focus.y)
+            return int(focus.w) > 0 and int(focus.h) > 0
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
 
-            widget = getattr(focus, "widget", None)
-            raw_text = _renforge_focus_text(widget)
-            raw_screen = _renforge_screen_name(focus)
-            raw_role = _renforge_focus_type(focus, widget)
-            raw_action_name = _renforge_focus_action_name(focus, widget)
-            zorder = _renforge_focus_zorder(focus, widget, ordinal)
-            element_id = _renforge_explicit_focus_id(focus, widget)
-            if not element_id:
-                element_id = _renforge_named_focus_id(
-                    raw_screen,
-                    widget,
-                    named_widget_ids,
-                )
-            if not element_id:
-                # Prefer screen.action (semantic) over ordinal-heavy paths.
-                if raw_screen and raw_action_name:
-                    element_id = "%s.%s" % (raw_screen, raw_action_name)
-                elif raw_screen and raw_text:
-                    element_id = "%s.%s" % (raw_screen, raw_text)
-                else:
-                    element_id = "%s:%s:%s" % (
-                        raw_screen or "screen",
-                        raw_role,
-                        raw_text or ordinal,
-                    )
-            element_id = _renforge_scene_string(element_id, _RENFORGE_SCENE_MAX_ID_CHARS)
-            text = raw_text
-            screen = raw_screen
-            role = raw_role
-            action_name = raw_action_name
-            if max_text_chars is not None:
-                text = _renforge_scene_string(text, max_text_chars)
-                screen = _renforge_scene_string(screen, max_text_chars)
-                role = _renforge_scene_string(role, max_text_chars)
-                action_name = _renforge_scene_string(action_name, max_text_chars)
-            count = used_ids.get(element_id, 0)
-            used_ids[element_id] = count + 1
-            if count:
-                element_id = "%s#%s" % (element_id, count + 1)
+    def _renforge_has_pointer_target(focus, element):
+        """Whether the pointer tools have a point for this control.
 
-            bounds = {"x": x, "y": y, "width": w, "height": h}
-            element = {
-                "id": element_id,
-                "text": text or None,
-                "type": role,
-                "role": role,
-                "screen": screen,
-                "action": action_name,
-                "bounds": bounds,
-                "center": {"x": x + w // 2, "y": y + h // 2},
-                "zorder": zorder,
-                "enabled": _renforge_focus_enabled(focus, widget),
-                "visible": True,
-                "index": ordinal,
-                "coordinate_space": "logical",
-            }
-            if max_text_chars is not None:
-                element["_raw_type"] = raw_role
-                element["_raw_screen"] = raw_screen
-            elements.append((focus, element))
-        return _renforge_mark_coverage(elements)
+        A proven click point, its bounds, or a focus rectangle. A menu entry
+        clipped out of view or a click-anywhere key binding has none.
+        """
+        return bool(element.get("click_point") or element.get("bounds")) or _renforge_has_focus_rect(focus)
+
+    def _renforge_choice_pairs():
+        """``(focus, element)`` for the enabled controls with text select_choice can click.
+
+        The historical choices API (text + compact index): controls with a
+        focus rectangle, as Ren'Py's focus list gave them. Entries that have
+        none (clipped out of view, or listed only through the engine's menu
+        or a modal screen) stay in list_ui_elements.
+        """
+        return [(focus, element) for focus, element in _renforge_focusable_elements()
+                if element.get("text") and element.get("enabled", True) is not False
+                and _renforge_has_focus_rect(focus)]
 
     def _renforge_focusable_choices():
-        # Keep the historical choices API (text + compact index) unchanged;
-        # generic UI enumeration above is intentionally broader and includes
-        # controls without text.
-        choices = []
-        for focus, element in _renforge_focusable_elements():
-            text = element.get("text")
-            if text:
-                choices.append((focus, text, element.get("screen")))
-        return choices
-
-    def _renforge_active_menu_captions(screen_name):
-        """Captions backed by an active Ren'Py menu screen's items data."""
-        if not screen_name:
-            return set()
-        try:
-            screen = renpy.get_screen(screen_name)
-            scope = getattr(screen, "scope", None) or {}
-            items = scope.get("items")
-        except Exception:
-            return set()
-        if not isinstance(items, (builtins.list, tuple)):
-            return set()
-
-        captions = set()
-        for item in items:
-            # A menu caption can have action=None; it is not selectable.
-            if getattr(item, "action", None) is None:
-                continue
-            caption = getattr(item, "caption", None)
-            if caption is None:
-                continue
-            try:
-                caption = str(caption).strip()
-            except Exception:
-                continue
-            if caption:
-                captions.add(caption)
-        return captions
+        """``(focus, text, screen)`` for each ``_renforge_choice_pairs`` control."""
+        return [(focus, element["text"], element.get("screen"))
+                for focus, element in _renforge_choice_pairs()]
 
     def _renforge_h_list_choices(payload):
         return {
@@ -1755,18 +2140,11 @@ init python:
 
 
     def _renforge_h_list_menu_choices(payload):
-        """Visible controls backed by actionable items on their active menu screen."""
-        captions_by_screen = {}
-        result = []
-        for index, (_focus, text, screen) in enumerate(_renforge_focusable_choices()):
-            if screen not in captions_by_screen:
-                captions_by_screen[screen] = _renforge_active_menu_captions(screen)
-            if text not in captions_by_screen[screen]:
-                continue
-            # Preserve the broad focus-list index so select_choice(index=...) keeps
-            # referring to the same control as list_choices().
-            result.append({"index": index, "text": text, "screen": screen})
-        return {"choices": result}
+        """The select_choice controls that are entries of an active menu, with their select_choice index."""
+        return {"choices": [
+            {"index": index, "text": element["text"], "screen": element.get("screen")}
+            for index, (_focus, element) in enumerate(_renforge_choice_pairs())
+            if element.get("menu_index") is not None]}
 
     def _renforge_h_list_ui_elements(payload):
         payload = payload or {}
@@ -1895,6 +2273,7 @@ init python:
         return True
 
     def _renforge_dispatch_mouse_click(x, y, button=1):
+        """Deliver a mouse down/up at (x, y) to the focused widget's own event handler, in its screen's context."""
         if pygame is None:
             return False
         event_factory = getattr(getattr(pygame, "event", None), "Event", None)
@@ -1930,9 +2309,11 @@ init python:
         if not callable(event_handler):
             return False
         local_x, local_y = x, y
+        owner = None
         for focus in reversed(list(getattr(focus_module, "focus_list", []) or [])):
             if getattr(focus, "widget", None) is not focused:
                 continue
+            owner = focus
             focus_x = getattr(focus, "x", None)
             focus_y = getattr(focus, "y", None)
             if focus_x is not None and focus_y is not None:
@@ -1941,15 +2322,20 @@ init python:
         ignore_event = getattr(getattr(renpy, "display", None), "core", None)
         ignore_event = getattr(ignore_event, "IgnoreEvent", None)
         no_interaction_result = object()
-        interaction_result = no_interaction_result
-        for event in (down, up):
-            try:
-                rv = event_handler(event, local_x, local_y, 0)
-                if rv is not None and interaction_result is no_interaction_result:
-                    interaction_result = rv
-            except Exception as exc:
-                if ignore_event is None or not isinstance(exc, ignore_event):
-                    raise
+
+        def _deliver():
+            delivered = no_interaction_result
+            for event in (down, up):
+                try:
+                    rv = event_handler(event, local_x, local_y, 0)
+                    if rv is not None and delivered is no_interaction_result:
+                        delivered = rv
+                except Exception as exc:
+                    if ignore_event is None or not isinstance(exc, ignore_event):
+                        raise
+            return delivered
+
+        interaction_result = _renforge_with_focus_screen(owner, _deliver)
         if interaction_result is not no_interaction_result:
             end_interaction = getattr(renpy, "end_interaction", None)
             if callable(end_interaction):
@@ -1957,6 +2343,7 @@ init python:
         return True
 
     def _renforge_click_pointer(x, y):
+        """Click (x, y) through Ren'Py's synthetic mouse; a click during a request is hovered first and finished by _renforge_pointer_tick."""
         interface = getattr(getattr(renpy, "display", None), "interface", None)
         if interface is not None:
             try:
@@ -1977,29 +2364,192 @@ init python:
             testmouse = getattr(getattr(renpy, "test", None), "testmouse", None)
             click_mouse = getattr(testmouse, "click_mouse", None)
             if callable(click_mouse):
-                click_mouse(1, x, y)
+                bridge = _renforge_runtime.bridge
+                move_mouse = getattr(testmouse, "move_mouse", None)
+                request = getattr(bridge, "current_request", None)
+                if pygame is not None and callable(move_mouse) and request is not None:
+                    # Creator-defined displayables may calculate hover in render,
+                    # then consult it on mouse-up. Keep the synthetic position
+                    # through a frame before delivering the click. Defer the RPC
+                    # reply until cleanup so a following request cannot race it.
+                    move_mouse(x, y)
+                    now = time.monotonic()
+                    bridge.pointer_click = {
+                        "request": request, "position": (x, y), "phase": "hover",
+                        "due": now + 0.1, "deadline": now + 0.75,
+                        "generation": bridge.observe_generation,
+                    }
+                else:
+                    click_mouse(1, x, y)
                 return "renpy-test"
             raise RuntimeError("Ren'Py synthetic mouse API is unavailable")
         finally:
-            _renforge_reset_testmouse_state()
+            if getattr(_renforge_runtime.bridge, "pointer_click", None) is None:
+                _renforge_reset_testmouse_state()
 
-    def _renforge_click_focus(focus):
-        """Click a focus center through shared synthetic input path."""
+    def _renforge_pointer_tick(cancel=False):
+        """Advance a pending pointer click by one main-thread tick.
+
+        A click is hovered first, then pressed once its due time comes, and
+        the waiting request is answered when it finishes, times out, the
+        interaction changes, or ``cancel`` is set. Returns True while a click
+        is still pending.
+        """
+        bridge = _renforge_runtime.bridge
+        pending = getattr(bridge, "pointer_click", None)
+        if pending is None:
+            return False
+        now = time.monotonic()
+        request = pending["request"]
+        finished = cancel or now >= pending["deadline"]
+        try:
+            if finished:
+                if pending["phase"] == "hover":
+                    request.error = "pointer click cancelled before delivery"
+            elif now >= pending["due"]:
+                if pending["phase"] == "hover":
+                    if bridge.observe_generation != pending["generation"]:
+                        request.error = "pointer interaction changed before delivery"
+                        finished = True
+                    else:
+                        x, y = pending["position"]
+                        renpy.test.testmouse.click_mouse(1, x, y)
+                        pending["phase"] = "clicked"
+                        pending["due"] = now + 0.1
+                else:
+                    finished = True
+        except Exception as exc:
+            request.error = "%s: %s" % (type(exc).__name__, exc)
+            finished = True
+        finally:
+            if finished:
+                bridge.pointer_click = None
+                _renforge_reset_testmouse_state()
+                request.event.set()
+        return not finished
+
+    def _renforge_custom_action_attr(widget):
+        """The attribute a game's own displayable keeps its click action in.
+
+        ``action`` when present, else the one attribute whose name mentions
+        "click" (``click_action``, ``on_click``). Several such attributes are
+        ambiguous, so none is chosen.
+        """
+        if hasattr(widget, "action"):
+            return "action"
+        try:
+            names = builtins.sorted(key for key in vars(widget)
+                                    if isinstance(key, builtins.str) and "click" in key.lower())
+        except TypeError:
+            return None
+        return names[0] if len(names) == 1 else None
+
+    def _renforge_custom_actions(widget):
+        """``(value, actions)`` from a game's own displayable's click attribute, or None.
+
+        The attribute (see ``_renforge_custom_action_attr``) counts only when
+        everything it holds is an action: a Ren'Py Action when
+        ``renpy.ui.Action`` exists, else a callable. A counter or flag such
+        as ``click_count = 0`` is not an action, so this returns None. An
+        attribute holding nothing (``action = None``) gives ``(value, [])``:
+        control discovery lists that widget as a disabled button, as Ren'Py
+        does a button with no action, while a click has nothing to run.
+        """
+        attr = _renforge_custom_action_attr(widget)
+        if attr is None:
+            return None
+        value = getattr(widget, attr, None)
+        actions = _renforge_action_list(value)
+        action_type = getattr(getattr(renpy, "ui", None), "Action", None)
+        if isinstance(action_type, type):
+            is_action = lambda item: isinstance(item, action_type)
+        else:
+            is_action = callable
+        return (value, actions) if all(is_action(item) for item in actions) else None
+
+    def _renforge_custom_action_value(widget):
+        """The click action a game's own displayable keeps, or None.
+
+        Only an attribute that holds one or more actions counts (see
+        ``_renforge_custom_actions``); otherwise the caller clicks the pointer
+        instead of running it.
+        """
+        found = _renforge_custom_actions(widget)
+        return found[0] if found is not None and found[1] else None
+
+    def _renforge_focus_action_value(focus):
+        """The action a click on this focus would run: a menu item's action, a game widget's validated action, else ``clicked`` or ``action``."""
+        # Button.per_interact copies a sensitive action onto clicked, and
+        # Button.event runs clicked. Prefer that, then the declared action.
+        menu_action = getattr(focus, "menu_action", None)
+        if menu_action is not None:
+            return menu_action
+        # A game's own displayable listed by discovery carries the action
+        # discovery validated; its ``clicked`` may be a press flag, not one.
+        if hasattr(focus, "custom_action"):
+            return focus.custom_action
+        widget = getattr(focus, "widget", None)
+        for owner in (widget, focus):
+            if owner is None:
+                continue
+            clicked = getattr(owner, "clicked", None)
+            if clicked is not None:
+                return clicked
+            action = getattr(owner, "action", None)
+            if action is not None:
+                return action
+        # A game's own displayable may keep it under a click attribute.
+        if widget is not None and not type(widget).__module__.startswith("renpy."):
+            return _renforge_custom_action_value(widget)
+        return None
+
+    def _renforge_with_focus_screen(focus, fn):
+        """Run ``fn`` with the focus's screen pushed, then pop it.
+
+        ``ScreenDisplayable.event`` does this before a button sees the click.
+        ``Hide()`` and other actions read ``renpy.current_screen()``, which is
+        empty when the widget event or ``behavior.run`` is called directly.
+        """
+        screen_mod = getattr(getattr(renpy, "display", None), "screen", None)
+        screen = getattr(focus, "screen", None) if focus is not None else None
+        push = getattr(screen_mod, "push_current_screen", None) if screen_mod is not None else None
+        pop = getattr(screen_mod, "pop_current_screen", None) if screen_mod is not None else None
+        if screen is None or not callable(push) or not callable(pop):
+            return fn()
+        push(screen)
+        try:
+            return fn()
+        finally:
+            pop()
+
+    def _renforge_focus_point(focus, element=None):
+        """Where the pointer goes for a control, for a click or a hover.
+
+        The point the coverage probes or mask scan proved reaches it, else
+        the centre of its bounds, else of its focus rectangle, else Ren'Py's
+        test position for the focus.
+        """
+        if element is not None and element.get("click_point"):
+            return element["click_point"]["x"], element["click_point"]["y"]
+        if element is not None and element.get("bounds"):
+            bounds = element["bounds"]
+            return int(bounds["x"] + bounds["width"] // 2), int(bounds["y"] + bounds["height"] // 2)
         fx = getattr(focus, "x", None)
         fy = getattr(focus, "y", None)
         fw = getattr(focus, "w", None)
         fh = getattr(focus, "h", None)
         if fx is not None and fy is not None and fw and fh:
-            x = int(fx + fw // 2)
-            y = int(fy + fh // 2)
-        else:
-            find_position = getattr(getattr(renpy, "test", None), "testfocus", None)
-            find_position = getattr(find_position, "find_position", None)
-            if not callable(find_position):
-                raise RuntimeError("Ren'Py focus position API is unavailable")
-            px, py = find_position(focus, (None, None))
-            x, y = int(px), int(py)
+            return int(fx + fw // 2), int(fy + fh // 2)
+        find_position = getattr(getattr(renpy, "test", None), "testfocus", None)
+        find_position = getattr(find_position, "find_position", None)
+        if not callable(find_position):
+            raise RuntimeError("Ren'Py focus position API is unavailable")
+        px, py = find_position(focus, (None, None))
+        return int(px), int(py)
 
+    def _renforge_click_focus(focus, element=None):
+        """Click a control at ``_renforge_focus_point`` through the shared pointer path."""
+        x, y = _renforge_focus_point(focus, element)
         try:
             _renforge_click_pointer(x, y)
         except Exception as exc:
@@ -2009,7 +2559,13 @@ init python:
             raise
         return x, y
 
-    def _renforge_resolve_ui_element(payload, action):
+    def _renforge_resolve_ui_element(payload, action, elements=None):
+        """Find the one UI element ``payload`` names by id and/or text.
+
+        Returns ``(focus, element, None)``, or ``(None, None, error reply)``.
+        ``elements`` are ``_renforge_focusable_elements()`` pairs a caller
+        already built for this request; None builds them.
+        """
         payload = payload or {}
         wanted_id = payload.get("id") or payload.get("element_id")
         wanted_text = payload.get("text")
@@ -2026,18 +2582,32 @@ init python:
         if wanted_screen is not None:
             wanted_screen = str(wanted_screen).casefold()
 
-        candidates = []
-        for focus, element in _renforge_focusable_elements():
-            if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
-                continue
-            if wanted_id is not None and str(element.get("id")) != wanted_id:
-                continue
-            if wanted_text is not None:
-                actual_text = str(element.get("text") or "")
-                matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
-                if not matches:
+        if elements is None:
+            elements = _renforge_focusable_elements()
+
+        def matching(key):
+            """The elements whose ``key`` is the wanted id and whose screen and text match."""
+            found = []
+            for focus, element in elements:
+                if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
                     continue
-            candidates.append((focus, element))
+                if wanted_id is not None and (element.get(key) is None or str(element.get(key)) != wanted_id):
+                    continue
+                if wanted_text is not None:
+                    actual_text = str(element.get("text") or "")
+                    matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
+                    if not matches:
+                        continue
+                found.append((focus, element))
+            return found
+
+        # A published UI-element id first, then a canonical control id, then
+        # a widget name: each resolves only when no earlier kind matches.
+        candidates = matching("id")
+        for alias in ("control_id", "widget_id"):
+            if candidates or wanted_id is None:
+                break
+            candidates = matching(alias)
         if not candidates:
             return None, None, {"ok": False, "error": "no UI element matching %r/%r" % (wanted_text, wanted_id)}
         if len(candidates) > 1:
@@ -2049,6 +2619,7 @@ init python:
         return candidates[0][0], candidates[0][1], None
 
     def _renforge_h_click_element(payload):
+        """Click one listed control by id or text, at its proven click point or focus-rectangle centre."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
         focus, element, error = _renforge_resolve_ui_element(payload, "click_element")
@@ -2067,9 +2638,14 @@ init python:
                 }
         if not element.get("enabled", True):
             return {"ok": False, "error": "UI element is disabled", "element": element}
+        # The click goes to the point coverage proved reaches the control,
+        # else the centre of its focus rectangle (or Ren'Py's test position
+        # for it); a control listed without a focus rectangle has no target.
+        if not _renforge_has_focus_rect(focus):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
         try:
-            x, y = _renforge_click_focus(focus)
+            x, y = _renforge_click_focus(focus, element if element.get("click_point") else None)
         except Exception as exc:
             if not _renforge_is_end_interaction(exc):
                 raise
@@ -2136,16 +2712,33 @@ init python:
             raise pending_end_interaction
         return result
 
-    def _renforge_hit_stack(x, y):
-        """Return topmost and underneath focusables containing point (x, y)."""
-        hits = []
-        for _focus, element in _renforge_focusable_elements():
-            bounds = element.get("bounds") or {}
-            if _renforge_bounds_contain(bounds, x, y):
-                hits.append(element)
-        # focus_list is bottom→top; last entry is topmost.
-        topmost = hits[-1] if hits else None
-        underneath = list(reversed(hits[:-1])) if len(hits) > 1 else []
+    def _renforge_hit_stack(x, y, elements=None):
+        """Return the focus a click would hit, plus other rectangles at the point.
+
+        ``topmost`` is what Ren'Py's own hit test names. When the engine says
+        the point hits nothing (a transparent part of a masked button), there
+        is no receiver and the rectangles there are all ``underneath``. When
+        it names a widget the control list does not describe (beyond the
+        control cap), the receiver is unknown: ``topmost`` is None and
+        ``unlisted_receiver`` is True. Only without a completed render does
+        the topmost rectangle stand in. ``elements`` are focusable-element
+        pairs already built for this request; None builds them.
+        """
+        if elements is None:
+            elements = _renforge_focusable_elements()
+        hit = _renforge_render_hit(x, y)
+        hits = [(focus, element) for focus, element in elements
+                if element.get("covered") is not True
+                and _renforge_bounds_contain(element.get("bounds") or {}, x, y)]
+        topmost = hits[-1][1] if hits and hit == "unavailable" else None
+        unlisted = False
+        if hit == "modal":
+            hits = []
+        elif isinstance(hit, tuple) and hit[0] == "displayable":
+            topmost = next((element for focus, element in elements
+                            if getattr(focus, "widget", None) is hit[1]), None)
+            unlisted = topmost is None
+        underneath = [element for _focus, element in reversed(hits) if element is not topmost]
         result = {
             "ok": True,
             "x": x,
@@ -2154,12 +2747,11 @@ init python:
             "topmost": topmost,
             "underneath": underneath,
         }
+        if unlisted:
+            result["unlisted_receiver"] = True
+            result["warning"] = "The point hits a displayable the control list does not describe."
         if topmost is not None and underneath:
-            result["warning"] = (
-                "The intended button is covered by another interactive displayable."
-                if False
-                else "Multiple interactive displayables overlap this point."
-            )
+            result["warning"] = "Multiple interactive displayables overlap this point."
         return result
 
     def _renforge_h_hit_test(payload):
@@ -2168,7 +2760,8 @@ init python:
             raw_x, raw_y = payload.get("x"), payload.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "hit_test requires numeric x and y"}
         if x < 0 or y < 0:
@@ -2179,11 +2772,13 @@ init python:
             return {"ok": False, "error": "coordinate_space must be logical or screenshot"}
 
         frame_data = None
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
 
         result = _renforge_hit_stack(x, y)
         result["coordinate_space"] = "logical"
@@ -2191,21 +2786,12 @@ init python:
             result["requested_coordinate_space"] = "screenshot"
         return result
 
-    def _renforge_move_mouse(focus):
-        fx = getattr(focus, "x", None)
-        fy = getattr(focus, "y", None)
-        fw = getattr(focus, "w", None)
-        fh = getattr(focus, "h", None)
-        if fx is not None and fy is not None and fw and fh:
-            x = int(fx + fw // 2)
-            y = int(fy + fh // 2)
-        else:
-            find_position = getattr(getattr(renpy, "test", None), "testfocus", None)
-            find_position = getattr(find_position, "find_position", None)
-            if not callable(find_position):
-                raise RuntimeError("Ren'Py focus position API is unavailable")
-            px, py = find_position(focus, (None, None))
-            x, y = int(px), int(py)
+    def _renforge_move_mouse(focus, element=None):
+        """Hover a control at the point a click would use (``_renforge_focus_point``).
+
+        Returns ``(x, y, method)``.
+        """
+        x, y = _renforge_focus_point(focus, element)
 
         interface = getattr(getattr(renpy, "display", None), "interface", None)
         if interface is not None:
@@ -2268,7 +2854,42 @@ init python:
         finally:
             _renforge_reset_testmouse_state()
 
+    def _renforge_semantic_pointer_point(focus, element):
+        """A point where the pointer reaches a semantic control, for a hover.
+
+        Coverage does not probe semantic controls, whose actions bypass the
+        pointer. A probe point is usable unless Ren'Py's hit test gives it to
+        another displayable or to a modal screen drawn over the control; a
+        point that hits nothing, or only the control's own modal screen,
+        still reaches a game's own displayable through its ``event``. Returns
+        ``(x, y)``, True when the engine cannot hit test (the usual point
+        stands), or None when nothing reaches the control at any probe point.
+        """
+        if element.get("click_point"):
+            return True
+        widget = getattr(focus, "widget", None)
+        candidates = _renforge_point_candidates(element.get("bounds"))
+        if not candidates:
+            return True
+        inventory = None
+        for candidate in candidates:
+            hit = _renforge_render_hit(*candidate)
+            if hit == "unavailable":
+                return True
+            if hit == "modal":
+                if widget is None:
+                    continue
+                if inventory is None:
+                    inventory = _renforge_scene_inventory()
+                if _renforge_engine_modal_blocked(widget, inventory, candidate) is False:
+                    return candidate
+                continue
+            if not isinstance(hit, tuple) or hit[1] is widget:
+                return candidate
+        return None
+
     def _renforge_h_hover_element(payload):
+        """Move the pointer over one UI element, at the point a click would use, without clicking."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
         focus, element, error = _renforge_resolve_ui_element(payload, "hover_element")
@@ -2286,8 +2907,21 @@ init python:
                 }
         if not element.get("enabled", True):
             return {"ok": False, "error": "UI element is disabled", "element": element}
+        # As for a click: a covered control would hover whatever covers it.
+        if element.get("covered") or element.get("clickable") is False:
+            return {"ok": False, "error": "UI element has no eligible click", "element": element}
+        target = element
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
+        if element.get("semantic"):
+            # Clickable means its action can run, not that the pointer gets there.
+            point = _renforge_semantic_pointer_point(focus, element)
+            if point is None:
+                return {"ok": False, "error": "UI element has no pointer target", "element": element}
+            if point is not True:
+                target = dict(element, click_point={"x": point[0], "y": point[1]})
         try:
-            x, y, method = _renforge_move_mouse(focus)
+            x, y, method = _renforge_move_mouse(focus, target)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc), "element": element}
         result = {
@@ -2320,9 +2954,12 @@ init python:
         return int(left), int(top), int(width), int(height)
 
     def _renforge_h_get_ui_element_bounds(payload):
+        """Report an element's focus bounds and, for an image button, its painted bounds from the completed render."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
-        focus, element, error = _renforge_resolve_ui_element(payload, "get_ui_element_bounds")
+        inventory = _renforge_scene_inventory()
+        focus, element, error = _renforge_resolve_ui_element(
+            payload, "get_ui_element_bounds", _renforge_focusable_elements(inventory=inventory))
         if error is not None:
             return error
         screenshot_digest = None
@@ -2352,35 +2989,42 @@ init python:
         if widget is None or not hasattr(widget, "state_children") or not callable(getattr(widget, "get_child", None)):
             result["painted_bounds_reason"] = "element does not expose ImageButton state children"
         else:
-            render_to_surface = getattr(renpy, "render_to_surface", None)
-            if not callable(render_to_surface):
-                result["painted_bounds_reason"] = "renpy.render_to_surface is unavailable"
+            rendered = next((entry for entry in inventory["geometry"]["renders"].get(id(widget), [])
+                             if entry[2]["visible"] is True), None)
+            if rendered is None:
+                result["painted_bounds_reason"] = "completed widget render unavailable"
             else:
                 try:
-                    child = widget.get_child()
-                    width = int(bounds.get("width", 0))
-                    height = int(bounds.get("height", 0))
-                    surface = render_to_surface(child, width, height, resize=True)
-                    get_bounding_rect = getattr(surface, "get_bounding_rect", None)
-                    if not callable(get_bounding_rect):
-                        raise RuntimeError("rendered surface has no alpha bounds API")
-                    try:
-                        rect = get_bounding_rect(min_alpha=1)
-                    except TypeError:
-                        rect = get_bounding_rect()
-                    left, top, painted_width, painted_height = _renforge_rect_components(rect)
-                    if painted_width > 0 and painted_height > 0:
-                        result["painted_bounds"] = {
-                            "x": int(bounds["x"]) + left,
-                            "y": int(bounds["y"]) + top,
-                            "width": painted_width,
-                            "height": painted_height,
-                        }
-                        result["painted_bounds_available"] = True
-                        result["painted_bounds_source"] = "rendered-alpha"
-                        result["state"] = str(getattr(getattr(widget, "style", None), "prefix", "")).rstrip("_") or None
+                    render, matrix, occurrence = rendered
+                    # render_to_surface accepts a Render on newer SDKs and
+                    # rasterizes it directly. Older SDKs expose the same draw
+                    # seam. Neither path invokes the displayable's render.
+                    rasterize = getattr(renpy, "render_to_surface", None)
+                    if callable(rasterize):
+                        surface = rasterize(render, resize=True)
                     else:
-                        result["painted_bounds_reason"] = "rendered ImageButton is fully transparent"
+                        surface = renpy.display.draw.screenshot(render)
+                        size = (int(render.width), int(render.height))
+                        if surface.get_size() != size:
+                            surface = renpy.display.scale.smoothscale(surface, size)
+                    if surface is None:
+                        raise RuntimeError("completed render has no inspectable alpha surface")
+                    rect = surface.get_bounding_rect(min_alpha=1)
+                    left, top, painted_width, painted_height = _renforge_rect_components(rect)
+                    if painted_width <= 0 or painted_height <= 0:
+                        raise RuntimeError("completed render is fully transparent")
+                    a, b, c, d, tx, ty = matrix
+                    points = [(a*x+c*y+tx, b*x+d*y+ty) for x, y in
+                              ((left, top), (left+painted_width, top),
+                               (left+painted_width, top+painted_height), (left, top+painted_height))]
+                    x = max(bounds["x"], math.floor(min(p[0] for p in points)))
+                    y = max(bounds["y"], math.floor(min(p[1] for p in points)))
+                    right = min(bounds["x"]+bounds["width"], math.ceil(max(p[0] for p in points)))
+                    bottom = min(bounds["y"]+bounds["height"], math.ceil(max(p[1] for p in points)))
+                    result["painted_bounds"] = {"x": x, "y": y, "width": max(0, right-x), "height": max(0, bottom-y)}
+                    result["painted_bounds_available"] = True
+                    result["painted_bounds_source"] = "completed-render-alpha"
+                    result["state"] = str(getattr(getattr(widget, "style", None), "prefix", "")).rstrip("_") or None
                 except Exception as exc:
                     result["painted_bounds_reason"] = "%s: %s" % (type(exc).__name__, exc)
         if screenshot_digest is not None:
@@ -2437,7 +3081,11 @@ init python:
             return None, None
 
     def _renforge_to_logical_coordinates(x, y, coordinate_space, frame_data=None):
-        """Convert screenshot pixels through the same seam used by click_at."""
+        """Convert screenshot pixels to logical coordinates (click_at, hit_test, send_input scroll).
+
+        A point outside the screenshot is refused; one on its far edge maps
+        to the last logical pixel.
+        """
         if coordinate_space == "logical":
             return x, y, frame_data, None
         if coordinate_space != "screenshot":
@@ -2449,17 +3097,28 @@ init python:
         logical_height = getattr(renpy.config, "screen_height", None)
         if not pixel_width or not pixel_height or not logical_width or not logical_height:
             return x, y, frame_data, "screenshot coordinate space is unavailable"
+        if not (0 <= x < pixel_width and 0 <= y < pixel_height):
+            return x, y, frame_data, "point is outside the screenshot"
         x = int(round(x * float(logical_width) / float(pixel_width)))
         y = int(round(y * float(logical_height) / float(pixel_height)))
+        x, y = min(x, logical_width - 1), min(y, logical_height - 1)
         return x, y, frame_data, None
 
     def _renforge_h_click_at(payload):
+        """Click the point (``x``, ``y``) through the shared pointer path.
+
+        Coordinates may be fractional; they are rounded after any screenshot
+        conversion. ``expected_state`` and ``expected_screenshot`` /
+        ``expected_frame_id`` guard the click.
+        """
         payload = payload or {}
         try:
             raw_x, raw_y = payload.get("x"), payload.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            x, y = float(raw_x), float(raw_y)
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise ValueError
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "click_at requires numeric x and y"}
         if x < 0 or y < 0:
@@ -2493,6 +3152,7 @@ init python:
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
 
         pending_end_interaction = None
         try:
@@ -2718,17 +3378,13 @@ init python:
             raise pending_end_interaction
         return result
 
-    # -- scene_tree: full-scene perception for non-multimodal agents -------
-    #
-    # list_ui_elements only sees focusables. scene_tree walks every layer's
-    # scene list and reports each displayable's real logical bounds using the
-    # same mechanism as renpy.get_image_bounds (render_for_size sizes the
-    # surface, displayable.place positions it). Focusable controls are merged
-    # from the focus list; non-focusable text is recovered by a guarded
-    # descent through container children/offsets. detail/layers/types/screen
-    # filter the returned set; an omitted-count hint always reports what was
-    # perceived but not returned so an agent can widen precisely.
+    # Scene inspection shares control discovery and completed render geometry.
     _RENFORGE_SCENE_MAX_NODES = 4000
+    # Control discovery: controls listed (and menu entries read), scene nodes
+    # walked, and custom event handlers reported as input candidates.
+    _RENFORGE_CONTROL_MAX_CONTROLS = 400
+    _RENFORGE_CONTROL_MAX_NODES = 5000
+    _RENFORGE_CONTROL_MAX_CANDIDATES = 64
     _RENFORGE_SCENE_MAX_DEPTH = 48
     _RENFORGE_SCENE_MAX_TEXT_CHARS = 4096
     _RENFORGE_SCENE_MAX_ID_CHARS = 256
@@ -2777,61 +3433,12 @@ init python:
                 return node_type
         return name or "other"
 
-    def _renforge_scene_place(d, width, height, st, at):
-        render_for_size = getattr(getattr(renpy.display, "render", None), "render_for_size", None)
-        place = getattr(getattr(renpy.display, "displayable", None), "place", None)
-        get_placement = getattr(d, "get_placement", None)
-        if not callable(render_for_size) or not callable(place) or not callable(get_placement):
-            return None
-        try:
-            surf = render_for_size(d, width, height, st, at)
-            sw = getattr(surf, "width", None)
-            sh = getattr(surf, "height", None)
-            if sw is None or sh is None:
-                sw, sh = surf.get_size()
-            x, y = place(width, height, float(sw), float(sh), get_placement())
-            return (int(round(x)), int(round(y)), int(round(sw)), int(round(sh)))
-        except Exception:
-            return None
-
     def _renforge_scene_text(d, max_chars):
-        tts = getattr(d, "_tts_all", None)
-        if callable(tts):
-            text = None
-            try:
-                text = tts(False)
-            except TypeError:
-                try:
-                    text = tts()
-                except Exception:
-                    text = None
-            except Exception:
-                text = None
-            if text:
-                spoken = str(text).strip()
-                if spoken:
-                    return spoken[:max_chars] + ("…" if len(spoken) > max_chars else "")
-        raw = getattr(d, "text", None)
-        try:
-            if isinstance(raw, (list, tuple)):
-                parts = []
-                remaining = max_chars + 1
-                for part in raw:
-                    if isinstance(part, str) and remaining > 0:
-                        parts.append(part[:remaining])
-                        remaining -= len(parts[-1])
-                joined = "".join(parts).strip()
-            elif raw is not None:
-                joined = str(raw).strip()
-            else:
-                joined = ""
-        except Exception:
-            joined = ""
-        if not joined:
-            return None
-        return joined[:max_chars] + ("…" if len(joined) > max_chars else "")
+        """The text a displayable shows, truncated for scene_tree."""
+        return _renforge_scene_string(_renforge_control_text_string(d, max_chars=None), max_chars)
 
-    def _renforge_scene_node(node_id, node_type, layer, screen, bounds, text=None, action=None, enabled=None):
+    def _renforge_scene_node(node_id, node_type, layer, screen, geometry, text=None, action=None, enabled=None):
+        """Build one scene_tree node from its id, type, layer, screen, and completed-render geometry."""
         node = {
             "id": node_id,
             "type": node_type,
@@ -2840,16 +3447,10 @@ init python:
             "visible": True,
             "coordinate_space": "logical",
         }
-        if bounds is not None:
-            x, y, w, h = bounds
-            node["bounds"] = {"x": x, "y": y, "width": w, "height": h}
-            node["center"] = {"x": x + w // 2, "y": y + h // 2}
-            node["bounds_available"] = True
-        else:
-            node["bounds"] = None
-            node["center"] = None
-            node["bounds_available"] = False
-            node["bounds_reason"] = "could not size/place displayable"
+        node.update(geometry)
+        bounds = geometry["bounds"]
+        node["bounds_available"] = bounds is not None
+        node["center"] = _renforge_bounds_center(bounds)
         if text is not None:
             node["text"] = text
         if action is not None:
@@ -3111,7 +3712,8 @@ init python:
             if want_overflow and node.get("type") in _RENFORGE_SCENE_OVERFLOW_TYPES:
                 node["overflow"] = _renforge_scene_overflow(d)
 
-    def _renforge_scene_descend_children(d, base_x, base_y, layer, screen, zorder, seen, out, counters, depth):
+    def _renforge_scene_descend_children(d, layer, screen, zorder, seen, out, counters, depth):
+        """Walk the child or children of ``d`` for scene_tree, within the depth limit."""
         children = getattr(d, "children", None)
         if not children:
             child = getattr(d, "child", None)
@@ -3120,25 +3722,19 @@ init python:
             if depth >= counters["_max_depth"]:
                 counters["_omitted_max_depth"] += 1
                 return
-            _renforge_scene_descend(child, base_x, base_y, layer, screen, zorder, seen, out, counters, depth + 1)
+            _renforge_scene_descend(child, layer, screen, zorder, seen, out, counters, depth + 1)
             return
         if depth >= counters["_max_depth"]:
             counters["_omitted_max_depth"] += len(children)
             return
-        offsets = getattr(d, "offsets", None)
-        for index, child in enumerate(children):
+        for child in children:
             if len(out) >= counters["_max_nodes"]:
                 counters["_omitted_max_nodes"] += 1
                 break
-            ox = oy = 0
-            if offsets and index < len(offsets):
-                try:
-                    ox, oy = int(offsets[index][0]), int(offsets[index][1])
-                except Exception:
-                    ox = oy = 0
-            _renforge_scene_descend(child, base_x + ox, base_y + oy, layer, screen, zorder, seen, out, counters, depth + 1)
+            _renforge_scene_descend(child, layer, screen, zorder, seen, out, counters, depth + 1)
 
-    def _renforge_scene_descend(d, base_x, base_y, layer, screen, zorder, seen, out, counters, depth):
+    def _renforge_scene_descend(d, layer, screen, zorder, seen, out, counters, depth):
+        """Add ``d`` and its descendants to scene_tree's ``out`` nodes, within the node and depth limits."""
         if len(out) >= counters["_max_nodes"]:
             counters["_omitted_max_nodes"] += 1
             return
@@ -3163,28 +3759,15 @@ init python:
         eligible = eligible and (
             counters["_flt_layers"] is None or layer in counters["_flt_layers"]
         )
-        text = None
-        bounds = None
-        if eligible:
-            text = (
-                _renforge_scene_text(d, counters["_max_text_chars"])
-                if node_type == "text"
-                else None
-            )
-            try:
-                aw, ah = _renforge_scene_window()
-                surf = renpy.display.render.render_for_size(d, aw, ah, 0, 0)
-                w = int(getattr(surf, "width", 0) or 0)
-                h = int(getattr(surf, "height", 0) or 0)
-                if w and h:
-                    bounds = (int(base_x), int(base_y), w, h)
-            except Exception:
-                bounds = None
-        node = _renforge_scene_node(node_id, node_type, layer, screen, bounds, text=text)
+        text = (_renforge_scene_text(d, counters["_max_text_chars"])
+                if eligible and node_type == "text" else None)
+        geometry = _renforge_widget_geometry(d, counters["_inventory"])
+        node = _renforge_scene_node(node_id, node_type, layer, screen, geometry, text=text)
         node["zorder"] = zorder
+        node["occurrences"] = counters["_inventory"]["geometry"]["occurrences"].get(id(d), [])
         node["_d"] = d
         out.append(node)
-        _renforge_scene_descend_children(d, base_x, base_y, layer, screen, zorder, seen, out, counters, depth)
+        _renforge_scene_descend_children(d, layer, screen, zorder, seen, out, counters, depth)
 
     def _renforge_scene_unique_ids(nodes, max_text_chars):
         used = set()
@@ -3225,6 +3808,12 @@ init python:
 
 
     def _renforge_h_scene_tree(payload):
+        """The scene as nodes: controls first, then each layer's displayables.
+
+        Filters (layers, types, screen, ids), detail level and the max_depth,
+        max_nodes and max_text_chars limits come from the payload; what the
+        limits cut is counted under ``omitted``.
+        """
         payload = payload or {}
         detail = str(payload.get("detail") or "semantic").casefold()
         if detail not in ("semantic", "layout", "raw"):
@@ -3261,11 +3850,16 @@ init python:
             "_omitted_max_nodes": 0,
         }
 
-        # Focusable controls first, so the descent skips their widgets.
+        inventory = _renforge_scene_inventory()
+        counters["_inventory"] = inventory
+        # Controls and other nodes share the same completed frame geometry.
+        # Input candidates are judged against every control, not only the
+        # ones max_nodes leaves room to list.
         try:
-            focusables = _renforge_focusable_elements(max_nodes + 1, max_text_chars)
+            controls = _renforge_focusable_elements(None, max_text_chars, inventory)
         except Exception:
-            focusables = []
+            controls = []
+        focusables = controls[:max_nodes + 1]
         if len(focusables) > max_nodes:
             counters["_omitted_max_nodes"] += len(focusables) - max_nodes
             for _focus, element in focusables[:max_nodes]:
@@ -3293,10 +3887,6 @@ init python:
             sl = renpy.game.context().scene_lists
         except Exception:
             sl = None
-        try:
-            now = renpy.display.core.get_time()
-        except Exception:
-            now = 0.0
         if sl is not None:
             layer_map = getattr(sl, "layers", {}) or {}
             try:
@@ -3318,9 +3908,7 @@ init python:
                     if d is None or id(d) in seen:
                         continue
                     seen.add(id(d))
-                    st = (now - sle.show_time) if getattr(sle, "show_time", None) else 0
-                    at = (now - sle.animation_time) if getattr(sle, "animation_time", None) else 0
-                    bounds = _renforge_scene_place(d, width, height, st, at)
+                    geometry = _renforge_widget_geometry(d, inventory)
                     node_type = _renforge_scene_type(d)
                     tag = getattr(sle, "tag", None)
                     tag_text = _renforge_scene_string(tag, max_text_chars)
@@ -3344,16 +3932,16 @@ init python:
                         if node_type == "text"
                         else None
                     )
-                    node = _renforge_scene_node(node_id, node_type, layer, screen_name, bounds, text=text)
+                    node = _renforge_scene_node(node_id, node_type, layer, screen_name, geometry, text=text)
                     node["zorder"] = int(getattr(sle, "zorder", 0) or 0)
                     if tag:
                         node["tag"] = tag_text
+                    node["occurrences"] = inventory["geometry"]["occurrences"].get(id(d), [])
                     node["_d"] = d
                     nodes.append(node)
-                    bx = bounds[0] if bounds is not None else 0
-                    by = bounds[1] if bounds is not None else 0
-                    _renforge_scene_descend_children(d, bx, by, layer, screen_name, node["zorder"], seen, nodes, counters, 0)
+                    _renforge_scene_descend_children(d, layer, screen_name, node["zorder"], seen, nodes, counters, 0)
 
+        input_candidates, _unclassified = _renforge_input_candidates(inventory, controls)
         _renforge_scene_unique_ids(nodes, max_text_chars)
         _renforge_scene_finalize(nodes, include)
 
@@ -3400,6 +3988,16 @@ init python:
             omit_by_reason["max_depth"] = counters["_omitted_max_depth"]
         if counters["_omitted_max_nodes"]:
             omit_by_reason["max_nodes"] = counters["_omitted_max_nodes"]
+        # The control collector's own cap, apart from max_nodes.
+        if inventory.get("controls_omitted"):
+            omit_by_reason["max_controls"] = inventory["controls_omitted"]
+        # Menu entries past the same cap, which the collector did not read.
+        if inventory.get("menu_omitted"):
+            omit_by_reason["max_menu_entries"] = inventory["menu_omitted"]
+        # Items past the cap whose action or caption raised: the count above
+        # may be short by up to this many.
+        if inventory.get("menu_omitted_unread"):
+            omit_by_reason["max_menu_entries_unread"] = inventory["menu_omitted_unread"]
 
         return {
             "ok": True,
@@ -3407,6 +4005,7 @@ init python:
             "window": {"width": width, "height": height},
             "detail": detail,
             "nodes": returned,
+            "input_candidates": input_candidates,
             "counts": {"perceived": len(nodes), "returned": len(returned)},
             "omitted": {
                 "by_type": omit_by_type,
@@ -3420,6 +4019,1491 @@ init python:
                 "max_text_chars": max_text_chars,
             },
         }
+
+    _RENFORGE_ENGINE_WIDGETS = (("dragdrop", "Drag", "drag"), ("viewport", "Viewport", "viewport"),
+                                ("behavior", "Input", "input"), ("behavior", "Bar", "bar"),
+                                ("behavior", "Button", "button"))
+
+    def _renforge_engine_role(widget):
+        """The role Ren'Py's own widget classes give, subclasses included."""
+        display = getattr(renpy, "display", None)
+        for module, name, role in _RENFORGE_ENGINE_WIDGETS:
+            cls = getattr(getattr(display, module, None), name, None)
+            if isinstance(cls, type) and isinstance(widget, cls):
+                return role
+        return None
+
+    def _renforge_is_engine_widget(widget, name):
+        """Whether ``widget`` is Ren'Py's ``name`` widget (Drag, Viewport, Input,
+        Bar, Button), a subclass such as VPGrid included.
+
+        A widget whose class has exactly that name also counts, as before, for
+        runtimes where the engine class cannot be resolved.
+        """
+        if widget is None:
+            return False
+        module = next((module for module, known, _role in _RENFORGE_ENGINE_WIDGETS if known == name), None)
+        cls = getattr(getattr(getattr(renpy, "display", None), module, None), name, None) if module else None
+        try:
+            if isinstance(cls, type) and isinstance(widget, cls):
+                return True
+            return widget.__class__.__name__ == name
+        except Exception:
+            return False
+
+    def _renforge_control_role(focus, widget):
+        """A widget's role: its engine class first, then its class or focus name for a game's own displayable."""
+        # Ren'Py's classes first; names only for displayables that are not
+        # the engine's. The shared contract normalizes the role.
+        engine_role = _renforge_engine_role(widget) if widget is not None else None
+        if engine_role is not None:
+            return engine_role
+        class_name = ""
+        try:
+            if widget is not None:
+                class_name = widget.__class__.__name__.casefold()
+        except Exception:
+            class_name = ""
+        if "hotspot" in class_name:
+            return "hotspot"
+        if "imagebutton" in class_name:
+            return "imagebutton"
+        if "textbutton" in class_name:
+            return "textbutton"
+        if "slider" in class_name:
+            return "slider"
+        if "viewport" in class_name:
+            return "viewport"
+        if class_name.startswith("drag"):
+            return "drag"
+        if class_name == "input" or (class_name.endswith("input") and "button" not in class_name):
+            return "input"
+        if class_name == "bar" or class_name.endswith("bar"):
+            return "bar"
+        return _renforge_focus_type(focus, widget)
+
+
+    def _renforge_control_normalize_role(role):
+        """The shared contract's normalized role for ``role``."""
+        return _renforge_runtime.interaction.normalize_role(role)
+
+    def _renforge_control_operations(role):
+        """The operations the shared contract gives a control of this normalized role."""
+        return _renforge_runtime.interaction.operations_for(role)
+
+    def _renforge_control_is_sequence(value):
+        """Whether ``value`` is a plain list or tuple (not only Ren'Py's revertable list)."""
+        # `init python` globals bind `list` to Ren'Py's RevertableList. Engine
+        # objects such as SayBehavior.dismiss and Transform.children are
+        # ordinary lists, and isinstance(..., list) misses them.
+        return isinstance(value, (builtins.list, builtins.tuple))
+
+    def _renforge_displayable_filename(node, depth=0):
+        """The image file or name a displayable draws, following DynamicImage targets and children."""
+        if node is None or depth > 6:
+            return None
+        filename = getattr(node, "filename", None)
+        if isinstance(filename, str) and filename.strip():
+            return filename.strip()
+        # A DynamicImage's name is its template ("[outfit]_portrait");
+        # the image it resolved to is what is drawn.
+        if node.__class__.__name__ == "DynamicImage":
+            for attr in ("raw_target", "target"):
+                resolved = getattr(node, attr, None)
+                if resolved is not None and resolved is not node:
+                    found = _renforge_displayable_filename(resolved, depth + 1)
+                    if found:
+                        return found
+        name = getattr(node, "name", None)
+        if isinstance(name, str) and name.strip() and name not in (
+            "image",
+            "Image",
+            "Transform",
+            "default",
+        ):
+            return name.strip()
+        if _renforge_control_is_sequence(name):
+            parts = [part for part in name if isinstance(part, str) and part.strip()]
+            if parts:
+                # An image name is a tag and attributes ("eileen happy"),
+                # written as Ren'Py writes it, not a path.
+                return " ".join(parts)
+        child = getattr(node, "child", None)
+        if child is not None and child is not node:
+            found = _renforge_displayable_filename(child, depth + 1)
+            if found:
+                return found
+        children = getattr(node, "children", None)
+        if _renforge_control_is_sequence(children):
+            for child in children:
+                found = _renforge_displayable_filename(child, depth + 1)
+                if found:
+                    return found
+        return None
+
+
+    def _renforge_control_image_name(widget):
+        """The idle image name of an image button or hotspot, or None."""
+        if widget is None:
+            return None
+        try:
+            class_name = widget.__class__.__name__.casefold()
+        except Exception:
+            return None
+        if "imagebutton" not in class_name and "hotspot" not in class_name:
+            return None
+        state = getattr(widget, "state_children", None)
+        idle = None
+        if isinstance(state, builtins.dict):
+            idle = state.get("idle_")
+            if idle is None:
+                idle = state.get("idle")
+        if idle is None:
+            return None
+        return _renforge_displayable_filename(idle)
+
+
+    def _renforge_control_widget_id(focus, widget, named):
+        """A control's ``mcp_id`` or its name among its own screen instance's widgets, or None."""
+        for owner in (widget, focus):
+            value = getattr(owner, "mcp_id", None)
+            if isinstance(value, builtins.str) and value.strip():
+                return value.strip()
+        candidates = (widget, getattr(widget, "child", None))
+        for candidate in candidates:
+            if candidate is not None and id(candidate) in named:
+                return named[id(candidate)]
+        # A focus owner may not be in the scene walk (for example during a
+        # screen rebuild). Use that instance, never a default-layer name lookup.
+        widgets = getattr(getattr(focus, "screen", None), "widgets", None)
+        if isinstance(widgets, builtins.dict):
+            for index, (name, candidate) in enumerate(widgets.items()):
+                if index >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                    break
+                if (isinstance(name, builtins.str) and name.strip()
+                        and candidate is not None and any(candidate is item for item in candidates)):
+                    return name.strip()
+        return None
+
+
+    # Depth 3 still formats a list of If whose true branch is a list of actions.
+    # 200 characters keeps a URL or location that differs at the end.
+    _RENFORGE_CONTROL_DEPTH = 3
+    _RENFORGE_CONTROL_QUOTE_LIMIT = 200
+    _RENFORGE_READOUT_TEXT_LIMIT = _renforge_runtime.interaction.READOUT_TEXT_LIMIT
+
+
+    def _renforge_control_quote(value, allow_bool=False):
+        """``value`` as a short quoted literal for an action summary, or None."""
+        if isinstance(value, bool):
+            if not allow_bool:
+                return None
+            return "True" if value else "False"
+        if isinstance(value, builtins.int):
+            return str(value)
+        if not isinstance(value, builtins.str):
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        text = text.replace("\\", "\\\\").replace('"', '\\"')
+        if len(text) > _RENFORGE_CONTROL_QUOTE_LIMIT:
+            text = text[: _RENFORGE_CONTROL_QUOTE_LIMIT - 3] + "..."
+        return '"%s"' % text
+
+
+    def _renforge_control_callable_name(callable_value):
+        """A readable name for a callable: its own name, else its class name."""
+        if callable_value is None:
+            return None
+        name = getattr(callable_value, "__name__", None)
+        if isinstance(name, builtins.str):
+            cleaned = name.strip()
+            if cleaned and cleaned.replace("_", "a").isalnum() and not cleaned[0].isdigit():
+                return cleaned
+        try:
+            class_name = callable_value.__class__.__name__
+        except Exception:
+            return None
+        if isinstance(class_name, builtins.str) and class_name and class_name not in (
+            "type",
+            "builtin_function_or_method",
+            "function",
+            "method",
+        ):
+            return class_name
+        return None
+
+
+    def _renforge_control_object_token(value):
+        """An object argument as its quoted ``fileName`` or ``name`` field, or None."""
+        # An object argument is named by its fileName field, else its name.
+        for attr in ("fileName", "name"):
+            try:
+                field = getattr(value, attr)
+            except Exception:
+                continue
+            quoted = _renforge_control_quote(field)
+            if quoted:
+                return quoted
+        return None
+
+
+    def _renforge_control_format_function(value, depth):
+        """Summarize a Function action as its callable's name and simple arguments."""
+        parts = []
+        callable_name = _renforge_control_callable_name(getattr(value, "callable", None))
+        if callable_name:
+            parts.append(callable_name)
+        args = getattr(value, "args", ())
+        if _renforge_control_is_sequence(args):
+            for arg in args:
+                token = _renforge_control_quote(arg, allow_bool=True) or _renforge_control_object_token(arg)
+                if token:
+                    parts.append(token)
+        kwargs = getattr(value, "kwargs", None)
+        if isinstance(kwargs, builtins.dict):
+            names = [key for key in kwargs if isinstance(key, builtins.str)]
+            for key in sorted(names):
+                item = kwargs[key]
+                token = _renforge_control_quote(item, allow_bool=True) or _renforge_control_object_token(item)
+                if token:
+                    parts.append("%s=%s" % (key, token))
+        if not parts:
+            return "Function"
+        return "Function(%s)" % ", ".join(parts)
+
+
+    _RENFORGE_MANGLED_NAME = re.compile(r"^_m\d+_\w*?__([A-Za-z]\w*)$")
+
+
+    def _renforge_control_format_action(value, depth=0):
+        """Summarize an action, or a list of actions, as class name and distinguishing field (``ShowMenu("load")``)."""
+        # Class name plus the field that tells two buttons apart: ShowMenu("load")
+        # versus ShowMenu("preferences"), Start("start"), Jump("chapter_two").
+        if value is None or depth > _RENFORGE_CONTROL_DEPTH:
+            return None
+        if _renforge_control_is_sequence(value):
+            labels = []
+            for item in value:
+                label = _renforge_control_format_action(item, depth + 1)
+                if label:
+                    labels.append(label)
+            if not labels:
+                return None
+            if len(labels) == 1:
+                return labels[0]
+            return "; ".join(labels)
+        try:
+            name = value.__class__.__name__
+        except Exception:
+            return None
+        if not name or name in (
+            "list",
+            "tuple",
+            "dict",
+            "object",
+            "NoneType",
+            "RevertableList",
+        ):
+            return None
+        # Ren'Py's If() returns the chosen action immediately. An object that
+        # still holds both branches contributes the true one.
+        if name in ("If", "SensitiveIf", "SelectedIf"):
+            true_action = getattr(value, "true", None)
+            if true_action is None:
+                true_action = getattr(value, "expression", None)
+            if true_action is not None and not isinstance(
+                true_action, (bool, builtins.int, builtins.float, builtins.str)
+            ):
+                label = _renforge_control_format_action(true_action, depth + 1)
+                if label:
+                    return label
+        if name == "Function":
+            return _renforge_control_format_function(value, depth)
+        # Ren'Py mangles a class named __X in game/common .rpy files into
+        # _m1_<file>__X (MusicRoom.Play's _m1_00musicroom__MusicRoomPlay).
+        mangled = _RENFORGE_MANGLED_NAME.match(name)
+        if mangled:
+            name = mangled.group(1)
+        parts = []
+        for key in ("screen", "label", "name", "variable", "field", "filename", "url", "page", "slot", "key"):
+            try:
+                field = getattr(value, key)
+            except Exception:
+                continue
+            quoted = _renforge_control_quote(field)
+            if quoted:
+                parts.append(quoted)
+        for extra_name in ("value", "true_value", "false_value"):
+            try:
+                extra = getattr(value, extra_name)
+            except Exception:
+                continue
+            quoted = _renforge_control_quote(extra, allow_bool=True)
+            if quoted:
+                parts.append(quoted)
+        if parts:
+            return "%s(%s)" % (name, ", ".join(parts))
+        return str(name)
+
+
+    def _renforge_control_action_class(widget):
+        """The action summary of a widget's ``action`` or ``clicked`` (a drag's ``dragged`` first)."""
+        if widget is None:
+            return None
+        attrs = ("action", "clicked")
+        if _renforge_is_engine_widget(widget, "Drag"):
+            attrs = ("dragged", "clicked", "action")
+        for attr in attrs:
+            value = getattr(widget, attr, None)
+            if value is None:
+                continue
+            label = _renforge_control_format_action(value)
+            if label:
+                return label
+        return None
+
+
+    def _renforge_control_action_attr(widget, attr):
+        """The action summary of one attribute of a widget, or None."""
+        if widget is None:
+            return None
+        value = getattr(widget, attr, None)
+        if value is None:
+            return None
+        return _renforge_control_format_action(value)
+
+
+    def _renforge_control_action_selected(action, depth):
+        """Whether an action reports itself selected (a list: SelectedIf decides, else any selected item), or None."""
+        if action is None or depth > _RENFORGE_CONTROL_DEPTH:
+            return None
+        if _renforge_control_is_sequence(action):
+            for item in action:
+                try:
+                    item_name = item.__class__.__name__
+                except Exception:
+                    item_name = ""
+                if item_name == "SelectedIf":
+                    return _renforge_control_action_selected(
+                        getattr(item, "expression", None), depth + 1
+                    )
+            found = None
+            for item in action:
+                selected = _renforge_control_action_selected(item, depth + 1)
+                if selected is True:
+                    return True
+                if selected is False and found is None:
+                    found = False
+            return found
+        try:
+            name = action.__class__.__name__
+        except Exception:
+            return None
+        if name == "SelectedIf":
+            return _renforge_control_action_selected(getattr(action, "expression", None), depth + 1)
+        getter = getattr(action, "get_selected", None)
+        if not callable(getter):
+            return None
+        try:
+            result = getter()
+        except Exception:
+            return None
+        if isinstance(result, bool):
+            return result
+        return None
+
+
+    def _renforge_control_selected(widget):
+        """Whether a button is selected: its ``selected`` flag, else what its action reports."""
+        if widget is None:
+            return None
+        chosen = getattr(widget, "selected", None)
+        if isinstance(chosen, bool):
+            return chosen
+        action = None
+        for attr in ("action", "clicked"):
+            value = getattr(widget, attr, None)
+            if value is not None:
+                action = value
+                break
+        return _renforge_control_action_selected(action, 0)
+
+
+    def _renforge_control_number(value):
+        """``value`` when it is an int or float (not a bool), else None."""
+        if isinstance(value, bool) or not isinstance(value, (builtins.int, builtins.float)):
+            return None
+        return value
+
+
+    def _renforge_control_axis(adjustment):
+        """An adjustment's value, range, step, and page, or None when it has none."""
+        if adjustment is None:
+            return None
+        value = _renforge_control_number(getattr(adjustment, "value", None))
+        span = _renforge_control_number(getattr(adjustment, "range", None))
+        step = _renforge_control_number(getattr(adjustment, "step", None))
+        page = _renforge_control_number(getattr(adjustment, "page", None))
+        if value is None and span is None and step is None and page is None:
+            return None
+        return {"value": value, "range": span, "step": step, "page": page}
+
+
+    def _renforge_control_adjustment(widget):
+        """A bar's adjustment, or a viewport's x and y adjustments, or None."""
+        if widget is None:
+            return None
+        if _renforge_is_engine_widget(widget, "Viewport"):
+            axes = {}
+            horizontal = _renforge_control_axis(getattr(widget, "xadjustment", None))
+            vertical = _renforge_control_axis(getattr(widget, "yadjustment", None))
+            if horizontal is not None:
+                axes["x"] = horizontal
+            if vertical is not None:
+                axes["y"] = vertical
+            return axes or None
+        return _renforge_control_axis(getattr(widget, "adjustment", None))
+
+
+    def _renforge_control_drag_name(widget):
+        """A Drag's ``drag_name``, or None."""
+        if not _renforge_is_engine_widget(widget, "Drag"):
+            return None
+        name = getattr(widget, "drag_name", None)
+        if isinstance(name, builtins.str) and name.strip():
+            return name.strip()
+        return None
+
+
+    def _renforge_control_drag_image(widget):
+        """The image a Drag's child draws, or None."""
+        if not _renforge_is_engine_widget(widget, "Drag"):
+            return None
+        return _renforge_displayable_filename(getattr(widget, "child", None))
+
+
+    def _renforge_control_tooltip(widget):
+        """A widget's ``tooltip`` text with tags removed, or None."""
+        # The `tooltip` property: Ren'Py's own description of a button, often
+        # the only words an image-only button has.
+        getter = getattr(widget, "_get_tooltip", None)
+        try:
+            tip = getter() if callable(getter) else None
+        except Exception:
+            return None
+        if not isinstance(tip, builtins.str):
+            return None
+        return _renforge_strip_say_tags(tip).strip() or None
+
+
+    def _renforge_control_facts(widget):
+        """A widget's tooltip, drag name, alternate and hovered actions, selection, and adjustment."""
+        return {
+            "tooltip": _renforge_control_tooltip(widget),
+            "drag_name": _renforge_control_drag_name(widget),
+            "alternate": _renforge_control_action_attr(widget, "alternate"),
+            "hovered": _renforge_control_action_attr(widget, "hovered"),
+            "selected": _renforge_control_selected(widget),
+            "adjustment": _renforge_control_adjustment(widget),
+        }
+
+    def _renforge_render_say_text(text):
+        """``text`` with ``[variables]`` substituted as Ren'Py would, else unchanged."""
+        substitute = getattr(renpy, "substitute", None)
+        if isinstance(text, builtins.str) and callable(substitute):
+            try:
+                return substitute(text)
+            except Exception:
+                pass
+        return text
+
+
+    def _renforge_control_screen_node_name(node):
+        """A screen node's name, or None."""
+        name = getattr(node, "screen_name", None)
+        if _renforge_control_is_sequence(name):
+            name = name[0] if name else None
+        if isinstance(name, builtins.str) and name:
+            return name
+        return None
+
+
+    def _renforge_is_input_displayable(node):
+        """Whether ``node`` is Ren'Py's Input, a subclass included."""
+        return _renforge_is_engine_widget(node, "Input")
+
+
+    def _renforge_input_prompt(screen_node, widget):
+        """The prompt an input screen draws, substituted and without text tags, or None."""
+        scope = getattr(screen_node, "scope", None) if screen_node is not None else None
+        if isinstance(scope, builtins.dict):
+            prompt = scope.get("prompt")
+            if isinstance(prompt, builtins.str) and prompt.strip():
+                # As drawn: "[player_name]" substituted, text tags removed.
+                return _renforge_strip_say_tags(_renforge_render_say_text(prompt)).strip() or None
+        return None
+
+
+    def _renforge_input_bounds():
+        """The rectangle Ren'Py reports for the active text input, or None."""
+        rect = None
+        try:
+            rect = renpy.display.interface.text_rect
+        except Exception:
+            rect = None
+        try:
+            override = getattr(renpy.store, "_text_rect", None)
+        except Exception:
+            override = None
+        if override is not None:
+            rect = override
+        if not _renforge_control_is_sequence(rect) or len(rect) != 4:
+            return None
+        try:
+            x, y, w, h = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if w <= 0 or h <= 0:
+            return None
+        return {"x": x, "y": y, "width": w, "height": h}
+
+
+    def _renforge_control_input_records(seen_widgets, inventory=None):
+        """(widget, record) for each drawn Input not already listed."""
+        if inventory is None:
+            inventory = _renforge_scene_inventory()
+        found = []
+        for node, _layer, screen_name, screen_node, _parents in inventory["nodes"]:
+            if id(node) in seen_widgets or not _renforge_is_input_displayable(node):
+                continue
+            found.append((node, screen_name, screen_node))
+        bounds = _renforge_input_bounds() if len(found) == 1 else None
+        records = []
+        for ordinal, (widget, screen_name, screen_node) in enumerate(found):
+            editable = getattr(widget, "editable", True)
+            try:
+                enabled = bool(editable)
+            except Exception:
+                enabled = True
+            record = {
+                "screen": screen_name,
+                "role": "input",
+                "text": _renforge_input_prompt(screen_node, widget),
+                "enabled": enabled,
+                "clickable": enabled,
+                "covered": False,
+                "visible": True,
+                "image_name": None,
+                "menu_index": None,
+                "ordinal": ordinal,
+                "action": _renforge_control_action_class(widget),
+            }
+            if bounds is not None:
+                record["bounds"] = bounds
+                record["center"] = _renforge_bounds_center(bounds)
+            records.append((widget, record))
+        return records
+
+
+    def _renforge_strip_say_tags(value):
+        """``value`` without Ren'Py text tags (the shared contract's strip_text_tags)."""
+        return _renforge_runtime.interaction.strip_text_tags(value)
+
+
+    def _renforge_menu_entry_class():
+        """Ren'Py's MenuEntry class, or None where the engine has none.
+
+        renpy.display_menu wraps every item it passes to the menu screen in
+        a MenuEntry (renpy/exports.py in 8.0-8.2, renpy/exports/menuexports.py
+        from 8.3), whatever the screen is called: ``menu`` with ``screen=``,
+        nvl_menu's ``nvl_choice``/``nvl`` screens and ``choice`` alike. A
+        game's own screen that happens to have ``items`` with a caption and
+        an action holds the game's objects instead.
+        """
+        for owner in (getattr(renpy, "exports", None), renpy):
+            entry_class = getattr(owner, "MenuEntry", None)
+            if isinstance(entry_class, type):
+                return entry_class
+        return None
+
+
+    def _renforge_menu_entries(inventory):
+        """(screen, index, caption, action) for each item of an active menu screen's ``items``.
+
+        Only items that Ren'Py's own menu built (MenuEntry objects) count, so
+        a game screen with ``items`` of its own (an inventory) is no menu. On
+        an engine without MenuEntry, any item with a caption and an action
+        counts, as before.
+
+        Entries past _RENFORGE_CONTROL_MAX_CONTROLS are not read; how many
+        there were is kept in ``inventory["menu_omitted"]``, and how many of
+        them could not be told apart from a non-entry (their ``action`` or
+        ``caption`` raised) in ``inventory["menu_omitted_unread"]``.
+        """
+        screens = []
+        seen = set()
+        for node, _layer, _name, screen, _parents in inventory["nodes"]:
+            if screen is not None and id(screen) not in seen:
+                screens.append(screen)
+                seen.add(id(screen))
+        for focus in getattr(getattr(renpy.display, "focus", None), "focus_list", ()):
+            screen = getattr(focus, "screen", None)
+            if screen is not None and id(screen) not in seen and not _renforge_screen_leaving(screen):
+                screens.append(screen)
+                seen.add(id(screen))
+        entry_class = _renforge_menu_entry_class()
+        entries = []
+        omitted = 0
+        unread = 0
+        for screen in screens:
+            scope = getattr(screen, "scope", None) or {}
+            items = scope.get("items") if isinstance(scope, builtins.dict) else None
+            if not _renforge_control_is_sequence(items):
+                continue
+            index = 0
+            for item_number, item in enumerate(items):
+                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                    # Count the rest without reading them as entries, so
+                    # scene_tree can say the menu was cut. A read that raises
+                    # here only leaves the count incomplete: it must not lose
+                    # the entries already collected.
+                    try:
+                        actionable = ((entry_class is None or isinstance(item, entry_class))
+                                      and getattr(item, "action", None) is not None
+                                      and getattr(item, "caption", None) is not None)
+                    except Exception:
+                        inventory["menu_truncated"] = True
+                        unread += 1
+                        continue
+                    if actionable:
+                        inventory["menu_truncated"] = True
+                        omitted += 1
+                    continue
+                if entry_class is not None and not isinstance(item, entry_class):
+                    continue
+                action = getattr(item, "action", None)
+                caption = getattr(item, "caption", None)
+                if action is None or caption is None:
+                    continue
+                # Show the caption as the screen does, with [variables] substituted.
+                substitute = getattr(getattr(renpy, "substitutions", None), "substitute", None)
+                try:
+                    if callable(substitute) and isinstance(caption, builtins.str):
+                        caption = substitute(caption)[0]
+                except Exception:
+                    pass
+                # Read as the player sees it: "{size=60}No.{/size}" is "No.".
+                entries.append((screen, index, _renforge_strip_say_tags(str(caption)) or str(caption), action))
+                index += 1
+        inventory["menu_omitted"] = omitted
+        inventory["menu_omitted_unread"] = unread
+        return entries
+
+
+    def _renforge_action_list(action):
+        """The actions a button runs, flattened as Ren'Py's run() nests lists."""
+        if action is None:
+            return []
+        if not _renforge_control_is_sequence(action):
+            return [action]
+        flat = []
+        for item in action:
+            flat.extend(_renforge_action_list(item))
+        return flat
+
+
+    def _renforge_source_tuple(displayable):
+        """``(file, line)`` of the screen-language statement that built it.
+
+        Screen language records the location on ``d._main or d``: a
+        textbutton's location lives on its Text child.
+        """
+        location = getattr(displayable, "_location", None)
+        if location is None:
+            location = getattr(getattr(displayable, "_main", None), "_location", None)
+        return _renforge_location_tuple(location)
+
+
+    def _renforge_source_location(displayable):
+        """``file:line`` of the screen-language statement that built it."""
+        location = _renforge_source_tuple(displayable)
+        if location is None:
+            return None
+        return "%s:%d" % location
+
+
+    def _renforge_action_contains(container, wanted):
+        """Whether ``container`` is ``wanted`` or an action list (nested lists too) that holds it."""
+        if container is wanted:
+            return True
+        if _renforge_control_is_sequence(container):
+            return any(item is wanted for item in _renforge_action_list(container))
+        return False
+
+
+    def _renforge_action_wraps(container, wanted):
+        """A Function action handed the menu item or its action as an argument.
+
+        A choice screen may route each item through its own callback
+        (``action Function(on_choice, item=i)``); that button is the item.
+        """
+        for action in _renforge_action_list(container):
+            args = getattr(action, "args", None)
+            kwargs = getattr(action, "kwargs", None)
+            values = builtins.list(args) if _renforge_control_is_sequence(args) else []
+            if isinstance(kwargs, builtins.dict):
+                values.extend(kwargs.values())
+            for value in values:
+                if value is wanted or getattr(value, "action", None) is wanted:
+                    return True
+        return False
+
+
+    def _renforge_focus_clone(focus, widget, screen, **extra):
+        """A focus stand-in for ``widget`` on ``screen`` with ``focus``'s rectangle."""
+        return types.SimpleNamespace(widget=widget, screen=screen,
+            x=getattr(focus, "x", None), y=getattr(focus, "y", None),
+            w=getattr(focus, "w", None), h=getattr(focus, "h", None), **extra)
+
+
+    def _renforge_bounds_center(bounds):
+        """The center point of ``{"x", "y", "width", "height"}`` bounds, or None."""
+        if not bounds:
+            return None
+        return {"x": bounds["x"] + bounds["width"] // 2, "y": bounds["y"] + bounds["height"] // 2}
+
+
+    def _renforge_safe_sensitive(sensitivity, action):
+        """Ren'Py's is_sensitive for ``action``; True when there is none or it raises."""
+        if not callable(sensitivity):
+            return True
+        try:
+            return bool(sensitivity(action))
+        except Exception:
+            return True
+
+
+    def _renforge_focus_list_records():
+        """(focus, record) for Ren'Py's focus list: the controls it can focus."""
+        for ordinal, focus in enumerate(getattr(getattr(renpy.display, "focus", None), "focus_list", ())):
+            widget = getattr(focus, "widget", None)
+            if widget is None:
+                continue
+            values = [getattr(focus, key, None) for key in ("x", "y", "w", "h")]
+            bounds = None
+            if all(value is not None for value in values):
+                try:
+                    x, y, w, h = [int(value) for value in values]
+                    if w <= 0 or h <= 0:
+                        continue
+                    bounds = {"x": x, "y": y, "width": w, "height": h}
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            role = _renforge_control_role(focus, widget)
+            if bounds is None and not _renforge_control_operations(_renforge_control_normalize_role(role)):
+                continue
+            name = _renforge_screen_name(focus)
+            # A viewport scrolls content; that content is readout, not its label.
+            is_viewport = _renforge_control_normalize_role(role) == "viewport"
+            yield focus, {
+                "screen": name, "role": role,
+                "text": None if is_viewport else (_renforge_focus_text(widget) or None),
+                "enabled": bool(_renforge_focus_enabled(focus, widget)),
+                "clickable": True, "covered": False, "visible": True,
+                "image_name": _renforge_control_image_name(widget) or _renforge_control_drag_image(widget),
+                "menu_index": None, "ordinal": ordinal,
+                "action": _renforge_control_action_class(widget), "bounds": bounds,
+            }
+
+
+    def _renforge_unfocused_button_records(inventory, seen_widgets):
+        """(focus, record) for drawn Buttons the focus list left out.
+
+        Ren'Py leaves a Button out of the focus list when it has no action
+        (insensitive) or a modal screen hides it. ``ordinal`` is set by the
+        caller; ``seen_widgets`` is read as the caller fills it.
+        """
+        button_type = getattr(getattr(renpy.display, "behavior", None), "Button", None)
+        if not isinstance(button_type, type):
+            return
+        for widget, layer, name, screen, _parents in inventory["nodes"]:
+            if id(widget) in seen_widgets or not isinstance(widget, button_type):
+                continue
+            geometry = _renforge_widget_geometry(widget, inventory)
+            if geometry["visible"] is not True:
+                continue
+            focus = types.SimpleNamespace(widget=widget, screen=screen)
+            yield focus, {"screen": name, "layer": layer, "role": "button",
+                "text": _renforge_focus_text(widget) or None,
+                "enabled": (getattr(widget, "clicked", None) is not None
+                            and bool(_renforge_focus_enabled(focus, widget))),
+                "clickable": True, "covered": False,
+                "image_name": _renforge_control_image_name(widget),
+                "menu_index": None, "ordinal": None,
+                "action": _renforge_control_action_class(widget), **geometry}
+
+
+    def _renforge_custom_action_records(inventory, seen_widgets):
+        """(focus, record) for a game's own displayables that hold Ren'Py Actions.
+
+        Such a widget keeps them in ``action`` (or one ``*click*`` attribute,
+        such as ``click_action``) and follows the engine's button convention:
+        running the action is the click. ``_renforge_custom_actions`` decides
+        what counts, as it does for the click; discovery also needs
+        ``renpy.ui.Action``, so a bare callable is never listed.
+        """
+        if not isinstance(getattr(getattr(renpy, "ui", None), "Action", None), type):
+            return
+        sensitivity = getattr(getattr(renpy.display, "behavior", None), "is_sensitive", None)
+        for widget, layer, name, screen, _parents in inventory["nodes"]:
+            if id(widget) in seen_widgets or type(widget).__module__.startswith("renpy."):
+                continue
+            found = _renforge_custom_actions(widget)
+            if found is None:
+                continue
+            value, actions = found
+            geometry = _renforge_widget_geometry(widget, inventory)
+            if geometry["visible"] is not True:
+                continue
+            # As with Ren'Py buttons, no action means insensitive.
+            enabled = bool(actions) and _renforge_safe_sensitive(sensitivity, value)
+            focus = types.SimpleNamespace(widget=widget, screen=screen,
+                                          custom_action=value if actions else None)
+            yield focus, {
+                "screen": name, "layer": layer, "role": "button",
+                "text": _renforge_focus_text(widget) or None,
+                "enabled": enabled, "clickable": enabled, "covered": False,
+                "semantic": True,
+                "image_name": _renforge_control_image_name(widget),
+                "menu_index": None, "ordinal": None,
+                "action": _renforge_control_format_action(value) if value is not None else None,
+                **geometry}
+
+
+    def _renforge_click_anywhere_records(inventory, seen_widgets):
+        """(focus, record) for a screen's left-click key bindings.
+
+        A screen's `key "mousedown_1" action ...` makes a click anywhere its
+        control (a tutorial screen that advances only so). A left-click
+        binding is listed as a control that runs its action.
+        """
+        behavior = getattr(renpy.display, "behavior", None)
+        keymap_type = getattr(behavior, "Keymap", None)
+        if not isinstance(keymap_type, type):
+            return
+        sensitivity = getattr(behavior, "is_sensitive", None)
+        for widget, layer, name, screen, _parents in inventory["nodes"]:
+            if screen is None or id(widget) in seen_widgets or not isinstance(widget, keymap_type):
+                continue
+            bindings = getattr(widget, "keymap", None)
+            if not isinstance(bindings, builtins.dict):
+                continue
+            for binding in ("mousedown_1", "mouseup_1"):
+                action = bindings.get(binding)
+                if action is None:
+                    continue
+                enabled = _renforge_safe_sensitive(sensitivity, action)
+                yield types.SimpleNamespace(widget=widget, screen=screen, action=action), {
+                    "screen": name, "layer": layer, "role": "button",
+                    "text": "click anywhere (%s)" % binding,
+                    "enabled": enabled, "clickable": enabled, "covered": False,
+                    "semantic": True, "visible": True,
+                    "bounds": None, "bounds_reason": "a key binding: a click anywhere on the screen",
+                    "image_name": None, "menu_index": None, "ordinal": None,
+                    "action": _renforge_control_format_action(action)}
+                break
+
+
+    def _renforge_add_unmatched_menu_entries(pairs, unmatched, inventory):
+        """Add menu entries no control matched to ``pairs``.
+
+        A choice outside the focus list (clipped, or in a transformed
+        viewport) usually still has its button in the screen's tree; that
+        button gives the entry its source line. A button drawn with no action
+        is the entry, disabled.
+        """
+        menu_buttons = builtins.dict()
+        if unmatched:
+            owners = builtins.set(id(entry[0]) for entry in unmatched)
+            for node, _layer, _name, screen_node, _parents in inventory["nodes"]:
+                if id(screen_node) in owners and (getattr(node, "action", None) is not None
+                                                  or getattr(node, "clicked", None) is not None):
+                    menu_buttons.setdefault(id(screen_node), builtins.list()).append(node)
+        sensitivity = getattr(getattr(renpy.display, "behavior", None), "is_sensitive", None)
+        for owner, index, caption, action in unmatched:
+            enabled = _renforge_safe_sensitive(sensitivity, action)
+            name = _renforge_control_screen_node_name(owner)
+            button = next((node for node in menu_buttons.get(id(owner), ())
+                           if _renforge_action_contains(getattr(node, "action", None)
+                                                        or getattr(node, "clicked", None), action)), None)
+            if button is None:
+                # A choice screen can draw an item as a button with no action
+                # (`textbutton i.caption action None sensitive False` for
+                # disabled=...). That button is the item: it cannot be chosen.
+                drawn = next((pair for pair in pairs
+                              if getattr(pair[0], "screen", None) is owner
+                              and getattr(getattr(pair[0], "widget", None), "clicked", 0) is None
+                              and pair[1].get("text") == caption), None)
+                if drawn is not None:
+                    drawn[1].update({"menu_index": index, "semantic": True, "enabled": False,
+                                     "clickable": False, "operations": ["click"]})
+                    pairs[pairs.index(drawn)] = (_renforge_focus_clone(
+                        drawn[0], drawn[0].widget, owner, action=action, menu_action=action), drawn[1])
+                    continue
+            focus = types.SimpleNamespace(widget=None, screen=owner, action=action, menu_action=action)
+            pairs.append((focus, {"screen": name, "layer": getattr(owner, "layer", None),
+                "role": "button", "type": "button", "text": caption,
+                "enabled": enabled, "clickable": enabled, "covered": False,
+                "visible": None, "bounds": None, "bounds_reason": "menu entry has no focus rectangle",
+                "semantic": True, "menu_index": index, "ordinal": len(pairs),
+                "action": action.__class__.__name__, "operations": ["click"],
+                "source": _renforge_source_location(button) if button is not None else None,
+                "coordinate_space": "logical"}))
+
+
+    def _renforge_control_focus_pairs(inventory=None):
+        """Collect current controls once; the UI-element tools all read these pairs.
+
+        Returns ``(pairs, truncated)``: ``(focus, record)`` for the focus list,
+        inputs, bars/viewports/drags, unfocused Buttons, a game's own action
+        widgets, click-anywhere key bindings and unmatched menu entries, in
+        that order, capped at _RENFORGE_CONTROL_MAX_CONTROLS. How many
+        controls the cap left out is kept in ``inventory["controls_omitted"]``.
+        """
+        if inventory is None:
+            inventory = _renforge_scene_inventory()
+        pairs = []
+        seen_widgets = set()
+        focus_truncated = False
+        focus_omitted = 0
+        menu = _renforge_menu_entries(inventory)
+        matched_menu = set()
+        contexts = {id(node): (layer, name, screen) for node, layer, name, screen, _parents in inventory["nodes"]}
+
+        def add(focus, record):
+            widget = getattr(focus, "widget", None)
+            context = contexts.get(id(widget))
+            if context:
+                record["layer"] = context[0]
+                if getattr(focus, "screen", None) is None:
+                    focus = _renforge_focus_clone(focus, widget, context[2])
+            screen = getattr(focus, "screen", None)
+            value = _renforge_focus_action_value(focus) if menu else None
+            for entry_number, (owner, index, caption, action) in enumerate(menu):
+                if owner is not screen:
+                    continue
+                if _renforge_action_contains(value, action):
+                    matched_menu.add(entry_number)
+                    record["menu_index"] = index
+                    record["text"] = caption
+                    record["semantic"] = True
+                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=action)
+                    break
+                if _renforge_action_wraps(value, action):
+                    # The item, but a click runs the game's own callback.
+                    matched_menu.add(entry_number)
+                    record["menu_index"] = index
+                    record["text"] = caption
+                    record["semantic"] = True
+                    break
+            record["widget_id"] = _renforge_control_widget_id(focus, widget, inventory["named"])
+            record["source"] = _renforge_source_location(widget)
+            record["type"] = _renforge_focus_type(focus, widget)
+            record["coordinate_space"] = "logical"
+            record["zorder"] = _renforge_focus_zorder(focus, widget, len(pairs))
+            if widget is not None:
+                seen_widgets.add(id(widget))
+                geometry = _renforge_widget_geometry(widget, inventory)
+                if not record.get("bounds"):
+                    record.update(geometry)
+                record["occurrences"] = inventory["geometry"]["occurrences"].get(id(widget), [])
+                _renforge_control_apply_facts(record, widget)
+                if any(operation in record.get("operations", ()) for operation in ("text", "value", "drop")):
+                    record["semantic"] = True
+                button_type = getattr(getattr(renpy.display, "behavior", None), "Button", None)
+                if (isinstance(button_type, type) and isinstance(widget, button_type)
+                        and not getattr(focus, "w", None)
+                        and _renforge_focus_action_value(focus) is not None):
+                    record["semantic"] = True
+            if record.get("bounds"):
+                record["center"] = _renforge_bounds_center(record["bounds"])
+            pairs.append((focus, record))
+
+        def omit(focus):
+            """Mark a control the cap left out as seen, so later collectors do not list it again."""
+            widget = getattr(focus, "widget", None)
+            if widget is None:
+                return
+            seen_widgets.add(id(widget))
+            context = contexts.get(id(widget))
+            screen = getattr(focus, "screen", None)
+            if screen is None and context:
+                screen = context[2]
+            value = _renforge_focus_action_value(focus) if menu else None
+            for entry_number, (owner, _index, _caption, action) in enumerate(menu):
+                if owner is screen and (_renforge_action_contains(value, action)
+                                        or _renforge_action_wraps(value, action)):
+                    matched_menu.add(entry_number)
+                    break
+
+        for focus, record in _renforge_focus_list_records():
+            if len(pairs) >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                focus_truncated = True
+                focus_omitted += 1
+                omit(focus)
+                continue
+            add(focus, record)
+        for widget, record in _renforge_control_input_records(seen_widgets, inventory):
+            add(types.SimpleNamespace(widget=widget, screen=contexts.get(id(widget), (None, None, None))[2]), record)
+        for focus, record in _renforge_control_kinetic_records(seen_widgets, inventory):
+            add(focus, record)
+        # The generators read seen_widgets lazily, so each sees the widgets
+        # every earlier collector added.
+        for collect in (_renforge_unfocused_button_records, _renforge_custom_action_records,
+                        _renforge_click_anywhere_records):
+            for focus, record in collect(inventory, seen_widgets):
+                record["ordinal"] = len(pairs)
+                add(focus, record)
+        unmatched = [entry for number, entry in enumerate(menu) if number not in matched_menu]
+        _renforge_add_unmatched_menu_entries(pairs, unmatched, inventory)
+        _renforge_mark_coverage(pairs, inventory)
+        truncated = (focus_truncated or len(pairs) > _RENFORGE_CONTROL_MAX_CONTROLS
+                     or inventory.get("menu_truncated", False) or inventory["geometry"]["truncated"])
+        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_CONTROL_MAX_CONTROLS)
+        pairs = pairs[:_RENFORGE_CONTROL_MAX_CONTROLS]
+        assigned = _renforge_runtime.interaction.assign_control_ids([record for _focus, record in pairs])
+        for (_focus, record), identified in zip(pairs, assigned):
+            record.update(identified)
+        return pairs, truncated
+
+
+    def _renforge_scene_roots():
+        """(layer, displayable) for every entry of the current context's scene lists."""
+        try:
+            scene_lists = renpy.game.context().scene_lists
+        except Exception:
+            return []
+        layers = getattr(scene_lists, "layers", None) or {}
+        roots = []
+        for layer_name, layer in layers.items():
+            for entry in layer or []:
+                displayable = getattr(entry, "displayable", entry)
+                roots.append((layer_name, displayable))
+        return roots
+
+
+    def _renforge_render_geometry(max_nodes=_RENFORGE_CONTROL_MAX_NODES):
+        """Read completed render occurrences without invoking displayable.render.
+
+        Plain builtins are used throughout: store literals are rollback-tracked
+        and would make this walk about a third slower.
+
+        Render.reverse maps children into their parent's coordinate space;
+        child offsets are applied after that transform, as in take_focuses.
+        The same widget may appear in several render paths.
+        """
+        render_mod = getattr(getattr(renpy, "display", None), "render", None)
+        root = getattr(render_mod, "screen_render", None)
+        width, height = _renforge_scene_window()
+        result = builtins.dict(occurrences=builtins.dict(), renders=builtins.dict(), modals=builtins.list(),
+                               available=root is not None, truncated=False)
+        if root is None:
+            return result
+
+        def point(matrix, x, y):
+            a, b, c, d, tx, ty = matrix
+            return (a*x + c*y + tx, b*x + d*y + ty)
+
+        def compose(left, right):
+            a, b, c, d, tx, ty = left
+            e, f, g, h, ux, uy = right
+            return (a*e+c*f, b*e+d*f, a*g+c*h, b*g+d*h,
+                    a*ux+c*uy+tx, b*ux+d*uy+ty)
+
+        def clip_polygon(poly, edge_start, edge_end):
+            # Clipping edges are oriented around the transformed rectangle.
+            ax, ay = edge_start
+            bx, by = edge_end
+            def side(p):
+                return (bx-ax)*(p[1]-ay) - (by-ay)*(p[0]-ax)
+            out = builtins.list()
+            if not poly:
+                return out
+            previous = poly[-1]
+            ps = side(previous)
+            for current in poly:
+                cs = side(current)
+                if (cs >= 0) != (ps >= 0):
+                    fraction = ps / (ps-cs)
+                    out.append((previous[0]+fraction*(current[0]-previous[0]),
+                                previous[1]+fraction*(current[1]-previous[1])))
+                if cs >= 0:
+                    out.append(current)
+                previous, ps = current, cs
+            return out
+
+        def rectangle(matrix, w, h):
+            corners = (point(matrix, 0, 0), point(matrix, w, 0),
+                       point(matrix, w, h), point(matrix, 0, h))
+            if matrix[0]*matrix[3]-matrix[1]*matrix[2] < 0:
+                corners = corners[::-1]
+            return corners
+
+        drawn = builtins.dict()
+
+        def draws(render, depth=0):
+            """True when the subtree blits a texture or draws a mesh."""
+            key = id(render)
+            if key in drawn:
+                return drawn[key]
+            drawn[key] = False
+            result = bool(getattr(render, "mesh", None))
+            for child in getattr(render, "children", ()) or ():
+                if result:
+                    break
+                target = child[0] if child else None
+                if hasattr(target, "render_of"):
+                    result = depth < 64 and draws(target, depth + 1)
+                elif target is not None:
+                    result = True
+            drawn[key] = result
+            return result
+
+        initial = ((0.0, 0.0), (float(width), 0.0),
+                   (float(width), float(height)), (0.0, float(height)))
+        stack = builtins.list(((root, (1, 0, 0, 1, 0, 0), initial, (), (), None),))
+        visited = 0
+        while stack and visited < max_nodes:
+            render, matrix, clip, path, parents, inherited_reason = stack.pop()
+            if id(render) in parents:
+                continue
+            visited += 1
+            reason = inherited_reason
+            try:
+                w, h = float(render.width), float(render.height)
+                corners = rectangle(matrix, w, h)
+                if not all(math.isfinite(v) for p in corners for v in p):
+                    raise ValueError("non-finite geometry")
+                polygon = corners
+                for index, edge in enumerate(clip):
+                    polygon = clip_polygon(polygon, edge, clip[(index+1) % len(clip)])
+                if not clip or getattr(render, "alpha", 1) <= 0 or w <= 0 or h <= 0:
+                    polygon = ()
+                if polygon and not reason:
+                    x = math.floor(min(p[0] for p in polygon))
+                    y = math.floor(min(p[1] for p in polygon))
+                    right = math.ceil(max(p[0] for p in polygon))
+                    bottom = math.ceil(max(p[1] for p in polygon))
+                    bounds = builtins.dict(x=x, y=y, width=right-x, height=bottom-y)
+                    visible = bounds["width"] > 0 and bounds["height"] > 0
+                else:
+                    bounds, visible = None, None if reason else False
+            except Exception:
+                bounds, visible, reason = None, None, "unsupported render geometry"
+                corners = ()
+            empty = None
+            if visible and not draws(render):
+                # A full-frame canvas that blits nothing is not on screen. The
+                # reason describes this render only; children keep their geometry.
+                bounds, visible, empty = None, False, "renders nothing"
+            occurrence = builtins.dict(bounds=bounds, visible=visible,
+                          bounds_reason=reason or empty or (None if visible else "clipped, transparent, or zero-sized"),
+                          render_path=builtins.list(path))
+            modal = getattr(render, "modal", False)
+            if modal and not callable(modal):
+                # Render.take_focuses: this hides focus drawn before it.
+                result["modals"].append((tuple(path), "window" if modal == "window" else "full", bounds))
+            for widget in getattr(render, "render_of", ()) or ():
+                result["occurrences"].setdefault(id(widget), builtins.list()).append(builtins.dict(occurrence))
+                result["renders"].setdefault(id(widget), builtins.list()).append((render, matrix, occurrence))
+            child_clip = clip
+            if corners and not reason:
+                xclip = bool(getattr(render, "xclipping", False))
+                yclip = bool(getattr(render, "yclipping", False))
+                if xclip or yclip:
+                    child_clip = builtins.list(clip)
+                    # Use local edge indices before orientation normalization.
+                    raw = (point(matrix, 0, 0), point(matrix, w, 0),
+                           point(matrix, w, h), point(matrix, 0, h))
+                    for index in ((0, 2) if yclip else ()) + ((1, 3) if xclip else ()):
+                        start, end = raw[index], raw[(index+1) % 4]
+                        if matrix[0]*matrix[3]-matrix[1]*matrix[2] < 0:
+                            start, end = end, start
+                        child_clip = clip_polygon(child_clip, start, end)
+            if getattr(render, "alpha", 1) <= 0:
+                child_clip = ()
+            reverse = getattr(render, "reverse", None)
+            local = (1, 0, 0, 1, 0, 0)
+            if reverse is not None:
+                try:
+                    origin = reverse.transform(0, 0)
+                    xp, yp = reverse.transform(1, 0), reverse.transform(0, 1)
+                    local = (xp[0]-origin[0], xp[1]-origin[1], yp[0]-origin[0], yp[1]-origin[1], origin[0], origin[1])
+                    if getattr(reverse, "wdx", 0) or getattr(reverse, "wdy", 0):
+                        reason = "perspective render geometry unavailable"
+                except Exception:
+                    reason = "render transform unavailable"
+            for index, child in reversed(builtins.list(enumerate(getattr(render, "children", ()) or ()))):
+                if len(child) < 3 or not hasattr(child[0], "render_of"):
+                    continue
+                child_matrix = compose(matrix, compose((1, 0, 0, 1, child[1], child[2]), local))
+                stack.append((child[0], child_matrix, child_clip, path+(index,), parents+(id(render),), reason))
+        result["truncated"] = bool(stack)
+        return result
+
+
+    def _renforge_widget_geometry(widget, inventory):
+        """A widget's first visible completed-render placement, else its first, else no bounds."""
+        occurrences = inventory["geometry"]["occurrences"].get(id(widget), [])
+        visible = next((item for item in occurrences if item["visible"] is True), None)
+        return visible or (occurrences[0] if occurrences else {
+            "bounds": None, "visible": None,
+            "bounds_reason": "not in completed render", "render_path": None})
+
+
+    def _renforge_screen_leaving(screen):
+        """True for a screen that is hiding (HIDE) or the old side of a transition (OLD)."""
+        screen_module = getattr(renpy.display, "screen", None)
+        return getattr(screen, "phase", None) in (getattr(screen_module, "HIDE", 3), getattr(screen_module, "OLD", 4))
+
+
+    def _renforge_scene_inventory():
+        """Walk every layer's displayables once for one control listing or scene_tree.
+
+        Returns ``nodes`` as (node, layer, screen name, screen node, parent
+        ids), ``named`` screen widget ids, ``truncated`` and the completed
+        render ``geometry``. Screens that are hiding are skipped.
+        """
+        # Plain builtins: store literals are rollback-tracked and slow here.
+        nodes = builtins.list()
+        seen = builtins.set()
+        named = builtins.dict()
+        stack = builtins.list((root, layer, None, None, ()) for layer, root in reversed(_renforge_scene_roots()))
+        while stack and len(nodes) < _RENFORGE_CONTROL_MAX_NODES:
+            node, layer, screen_name, screen_node, parents = stack.pop()
+            if node is None or id(node) in seen or getattr(node, "hiding", False):
+                continue
+            seen.add(id(node))
+            class_name = node.__class__.__name__
+            children = builtins.list()
+            extra_widgets = builtins.list()
+            if class_name == "ScreenDisplayable":
+                # Like ScreenDisplayable.find_focusable: a screen that is hiding
+                # (HIDE) or the old side of a transition (OLD) takes no input,
+                # even when a lingering hide transform keeps it drawn.
+                if _renforge_screen_leaving(node):
+                    continue
+                screen_node = node
+                screen_name = _renforge_control_screen_node_name(node) or screen_name
+                widgets = getattr(node, "widgets", None)
+                if isinstance(widgets, builtins.dict):
+                    for key, widget in widgets.items():
+                        if isinstance(key, builtins.str) and key.strip():
+                            named[id(widget)] = key.strip()
+                        extra_widgets.append(widget)
+            nodes.append((node, layer, screen_name, screen_node, parents))
+            sequence = getattr(node, "children", None)
+            if _renforge_control_is_sequence(sequence):
+                children.extend(sequence)
+            # ImageReference and DynamicImage keep what they draw in target
+            # ("show text ..." is one), so follow it too.
+            for attr in ("child", "raw_child", "target"):
+                child = getattr(node, attr, None)
+                if child is not None and (attr != "target" or hasattr(child, "render")):
+                    children.append(child)
+            children.extend(extra_widgets)
+            lineage = parents + (id(node),)
+            for child in reversed(children):
+                stack.append((child, layer, screen_name, screen_node, lineage))
+        return builtins.dict(nodes=nodes, named=named, truncated=bool(stack), geometry=_renforge_render_geometry())
+
+
+    def _renforge_control_text_string(node, max_chars=_RENFORGE_READOUT_TEXT_LIMIT):
+        """The text a displayable shows (its self-voicing text, else its ``text``), tags removed, up to ``max_chars``."""
+        raw = None
+        tts = getattr(node, "_tts_all", None)
+        if callable(tts):
+            try:
+                raw = tts(False)
+            except TypeError:
+                try:
+                    raw = tts()
+                except Exception:
+                    raw = None
+            except Exception:
+                raw = None
+        if not raw:
+            raw = getattr(node, "text", None)
+        if _renforge_control_is_sequence(raw):
+            parts = []
+            for part in raw:
+                if isinstance(part, builtins.str):
+                    parts.append(part)
+            raw = "".join(parts)
+        if not isinstance(raw, builtins.str):
+            return None
+        text = _renforge_strip_say_tags(raw)
+        if not text:
+            return None
+        if max_chars is not None and len(text) > max_chars:
+            text = text[: max_chars - 3] + "..."
+        return text
+
+    def _renforge_input_candidates(inventory, pairs):
+        """Report opaque event implementations without interpreting game code."""
+        handled = {id(getattr(focus, "widget", None)) for focus, record in pairs if record.get("operations")}
+        known = tuple(cls for cls in (getattr(getattr(renpy.display, module, None), name, None)
+                                      for module, name, _role in _RENFORGE_ENGINE_WIDGETS)
+                      if isinstance(cls, type))
+        candidates = []
+        unclassified = False
+        for node, layer, name, screen, _parents in inventory["nodes"]:
+            if id(node) in handled or (known and isinstance(node, known)):
+                continue
+            owner = next((cls for cls in type(node).__mro__ if "event" in vars(cls)), None)
+            if owner is None or owner.__module__.startswith("renpy."):
+                continue
+            if not callable(vars(owner)["event"]):
+                continue
+            geometry = _renforge_widget_geometry(node, inventory)
+            blocked = bool(_renforge_engine_modal_blocked(node, inventory))
+            # A handler that draws at most one pixel cannot be pointed at: it
+            # listens for keys, and dialogue still advances past it.
+            bounds = geometry["bounds"] or {}
+            pointer = not (geometry["visible"] is True and
+                           bounds.get("width", 0) * bounds.get("height", 0) <= 1)
+            relevant = geometry["visible"] is not False and not blocked and pointer
+            unclassified = unclassified or relevant
+            if len(candidates) >= _RENFORGE_CONTROL_MAX_CANDIDATES:
+                unclassified = True
+                break
+            if geometry["visible"] is False or not pointer:
+                # Hidden or one-pixel handlers (gamepad and key listeners) have
+                # nothing to point at, and dialogue advances past them.
+                continue
+            candidates.append({"screen": name, "layer": layer,
+                "source": _renforge_source_location(node),
+                "class": "%s.%s" % (type(node).__module__, type(node).__name__),
+                "reason": "custom event handler; input semantics and eligibility unknown",
+                "bounds": geometry["bounds"], "bounds_reason": geometry["bounds_reason"],
+                "visible": geometry["visible"], "modal_blocked": blocked,
+                "occurrences": inventory["geometry"]["occurrences"].get(id(node), [])})
+        return candidates, unclassified
+
+
+    def _renforge_location_tuple(location):
+        """Normalize a ``(file, line)`` pair; None when the value is not one."""
+        if not _renforge_control_is_sequence(location) or len(location) < 2:
+            return None
+        try:
+            filename = builtins.str(location[0])
+            # Ren'Py 8.0 records compiled scripts under their .rpyc name; report the source name.
+            if filename.endswith(".rpyc"):
+                filename = filename[:-1]
+            return (filename, builtins.int(location[1]))
+        except (TypeError, ValueError):
+            return None
+
+
+    def _renforge_control_apply_facts(record, widget):
+        """Add a widget's facts, current value, and supported operations to its control record."""
+        facts = _renforge_control_facts(widget)
+        record["drag_name"] = facts.get("drag_name")
+        record["tooltip"] = facts.get("tooltip")
+        record["alternate"] = facts.get("alternate")
+        record["hovered"] = facts.get("hovered")
+        record["selected"] = facts.get("selected")
+        record["adjustment"] = facts.get("adjustment")
+        role = _renforge_control_normalize_role(record.get("role"))
+        operations = _renforge_control_operations(role)
+        if role == "input":
+            # What is typed so far, as Ren'Py's Input holds it.
+            content = getattr(widget, "content", None)
+            record["value"] = content if isinstance(content, builtins.str) else None
+        if role == "bar":
+            adjustment = getattr(widget, "adjustment", None)
+            # Ren'Py makes a bar focusable only when its adjustment is
+            # adjustable; otherwise it only shows a value (a health bar).
+            adjustable = bool(getattr(adjustment, "adjustable", True))
+            operations = ["value"] if adjustable and callable(getattr(adjustment, "change", None)) else []
+            # A viewport's scrollbar (Ren'Py builds it on the viewport's own
+            # adjustment) has no value and no change callback: it only
+            # scrolls. A slider bound to a value or callback is input.
+            if adjustable and getattr(widget, "value", None) is None and getattr(adjustment, "changed", None) is None:
+                record["scroll"] = True
+        elif role == "viewport":
+            operations = ["value"] if any(callable(getattr(getattr(widget, attr, None), "change", None)) for attr in ("xadjustment", "yadjustment")) else []
+            record["scroll"] = True
+        elif role == "drag":
+            record["draggable"] = bool(getattr(widget, "draggable", False))
+            record["droppable"] = bool(getattr(widget, "droppable", False))
+            operations = []
+            if record["draggable"]:
+                operations.append("drop")
+            if getattr(widget, "clicked", None) is not None:
+                operations.append("click")
+        record["operations"] = operations
+        return record
+
+
+    def _renforge_kinetic_kind(node):
+        """``"bar"``, ``"viewport"`` or ``"drag"`` for those engine widgets, else None.
+
+        Subclasses (VPGrid, a game's own Bar or Drag) count as their base
+        class, as ``_renforge_is_engine_widget`` decides.
+        """
+        for name, kind in (("Bar", "bar"), ("Viewport", "viewport"), ("Drag", "drag")):
+            if _renforge_is_engine_widget(node, name):
+                return kind
+        return None
+
+
+    def _renforge_kinetic_enabled(widget, kind):
+        """Whether a bar, viewport, or drag can be operated now."""
+        if kind == "bar":
+            adjustment = getattr(widget, "adjustment", None)
+            adjustable = getattr(adjustment, "adjustable", True) if adjustment is not None else True
+            return adjustable is not False
+        if kind == "drag":
+            if getattr(widget, "draggable", False) or getattr(widget, "droppable", False):
+                return True
+            if getattr(widget, "clicked", None) is not None or getattr(widget, "dragged", None) is not None:
+                return True
+            return False
+        return True
+
+
+    def _renforge_control_kinetic_records(seen_widgets, inventory=None):
+        """(focus, record) for each drawn bar, viewport, or drag not already listed."""
+        if inventory is None:
+            inventory = _renforge_scene_inventory()
+        found = []
+        for node, _layer, screen_name, screen_node, _parents in inventory["nodes"]:
+            kind = _renforge_kinetic_kind(node)
+            if kind is not None and id(node) not in seen_widgets:
+                found.append((node, screen_name, screen_node, kind))
+        records = []
+        for ordinal, (widget, screen_name, screen_node, kind) in enumerate(found):
+            enabled = _renforge_kinetic_enabled(widget, kind)
+            image_name = _renforge_control_image_name(widget) or _renforge_control_drag_image(widget)
+            record = {
+                "screen": screen_name,
+                "role": kind,
+                # A viewport's content is readout, not its label.
+                "text": None if _renforge_control_normalize_role(kind) == "viewport" else (_renforge_focus_text(widget) or None),
+                "enabled": enabled,
+                "clickable": enabled,
+                "covered": False,
+                "visible": True,
+                "image_name": image_name,
+                "menu_index": None,
+                "ordinal": ordinal,
+                "action": _renforge_control_action_class(widget),
+            }
+            records.append((types.SimpleNamespace(widget=widget, screen=screen_node), record))
+        return records
 
     _RENFORGE_HANDLERS = {
         "ping": _renforge_h_ping,
@@ -3526,13 +5610,18 @@ init python:
         Every request gets a reply. A script control-flow signal a request
         raises (see _renforge_is_script_control_flow) is answered as success
         and re-raised to the engine; any other BaseException is answered as an
-        error and re-raised too.
+        error and re-raised too. A request that leaves a pointer click pending
+        (_renforge_click_pointer) is answered when the click finishes
+        (_renforge_pointer_tick); no other request runs until then.
         """
         bridge = _renforge_runtime.bridge
         if bridge is None:
             return
         if bridge.stop.is_set():
+            _renforge_pointer_tick(cancel=True)
             _renforge_reset_testmouse_state()
+            return
+        if _renforge_pointer_tick():
             return
         _renforge_watch_runtime_effects()
         while True:
@@ -3562,6 +5651,7 @@ init python:
                         bridge.interaction_counter += 1
                         correlation = "%s-%s" % (req.command, bridge.interaction_counter)
                     bridge.current_correlation_id = correlation
+                    bridge.current_request = req
                     result = handler(req.payload)
                     if (
                         isinstance(result, builtins.dict)
@@ -3589,10 +5679,16 @@ init python:
                         propagate = exc
             finally:
                 bridge.current_correlation_id = None
-                _renforge_reset_testmouse_state()
-                req.event.set()
+                bridge.current_request = None
+                if getattr(bridge, "pointer_click", None) is None:
+                    _renforge_reset_testmouse_state()
+                    req.event.set()
+                elif req.error is not None or propagate is not None:
+                    _renforge_pointer_tick(cancel=True)
             if propagate is not None:
                 raise propagate
+            if getattr(bridge, "pointer_click", None) is not None:
+                break
 
     # --- listener: background thread --------------------------------------
 
@@ -4676,6 +6772,7 @@ init python:
         return raw
 
     def _renforge_install_callbacks(bridge):
+        """Register the bridge's label, say, exception, drain, and interaction-start callbacks."""
         def _renforge_on_label(name, abnormal):
             bridge.current_label = name
             bridge.push_event("label", {"label": name})
@@ -4716,6 +6813,11 @@ init python:
                 return previous(short_msg, full_msg, traceback_fn)
             return False  # not handled: let Ren'Py show its normal error screen
 
+        def _renforge_on_start_interact():
+            # Once per ui.interact, before the redraw loop. restart_interaction
+            # stays inside that call and must not change the generation.
+            bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
+
         # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
         # no list; assigning one would not be called.
         label_callbacks = getattr(renpy.config, "label_callbacks", None)
@@ -4735,6 +6837,16 @@ init python:
         bridge.prev_exception_handler = renpy.config.exception_handler
         renpy.config.exception_handler = _renforge_exception_handler
         renpy.config.periodic_callbacks.append(renforge_drain_bridge)
+        start_callbacks = getattr(renpy.config, "start_interact_callbacks", None)
+        if start_callbacks is None:
+            start_callbacks = []
+            renpy.config.start_interact_callbacks = start_callbacks
+        already_observing = any(
+            getattr(callback, "__name__", "") == "_renforge_on_start_interact"
+            for callback in start_callbacks
+        )
+        if not already_observing:
+            start_callbacks.append(_renforge_on_start_interact)
 
     def renforge_start_bridge():
         existing = getattr(_renforge_runtime, "bridge", None)

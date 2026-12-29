@@ -241,7 +241,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback.",
+    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback. Refused with `UI element has no pointer target` for a listed control without a focus rectangle.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1107,7 +1107,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb events, and prefer semantic selectors once ambiguity is resolved.",
+    "description": "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb events, and prefer semantic selectors once ambiguity is resolved. `topmost` is null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1148,7 +1148,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips.",
+    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no eligible click` when other controls take every point of it (`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer).",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1531,7 +1531,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List on-screen menu choices with index and text ordering. Call before `renforge_select_choice` to pick valid entries for the current menu state.",
+    "description": "List the active engine menu's entries across runtime layers that have an on-screen focus rectangle. Use the returned indices with renforge_select_choice; they retain legacy textual-control ordering and need not be contiguous. Duplicate captions remain distinct. Entries clipped out of view are left out.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1567,7 +1567,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List focusable UI elements with bounds and element metadata. Use this first for semantic interaction planning; it is narrower than a full scene readout and aligned to click/hover workflows.",
+    "description": "List supported controls and engine menu actions with canonical IDs, operations, and logical bounds when available. Clipped menu actions are listed with `semantic=true` and no bounds; click and hover refuse them with `UI element has no pointer target`. Use this first for semantic interaction planning; it is narrower than a full scene readout and aligned to click/hover workflows.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -3319,7 +3319,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Read the full scene graph (logical scene data). Unlike `renforge_list_ui_elements` this is broad and includes non-focusable nodes, so use it for full-tree inspection when semantic selectors are ambiguous. `save_as` or `diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` (minus integer padding and margins) and the child text's own absolute maximum; the unwrapped width and the wrapped height are compared with that inner box. `overflow` is true only when the wrapped height exceeds the inner height (actual vertical clipping); horizontal wrapping is reported in `overflow_axes.x` and `wrapped.x`, not as overflow. `overflow_px` is the vertical clip amount. A y verdict requires an absolute x maximum to know the wrap width; a y-only request is unavailable. An x-only result is `complete: false` with `unmeasured_axes: [\"y\"]` and null `overflow`/`overflow_px`. Relative maximums are recorded but not compared, and vertical text is not measured. When no absolute maximum is declared the verdict is `available: false` with a reason.",
+    "description": "Inspect a bounded scene inventory with completed-frame logical geometry where established. Beyond renforge_list_ui_elements it includes non-focusable nodes and uncertain custom input. Use this when semantic selectors are ambiguous. `save_as` or `diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` (minus integer padding and margins) and the child text's own absolute maximum; the unwrapped width and the wrapped height are compared with that inner box. `overflow` is true only when the wrapped height exceeds the inner height (actual vertical clipping); horizontal wrapping is reported in `overflow_axes.x` and `wrapped.x`, not as overflow. `overflow_px` is the vertical clip amount. A y verdict requires an absolute x maximum to know the wrap width; a y-only request is unavailable. An x-only result is `complete: false` with `unmeasured_axes: [\"y\"]` and null `overflow`/`overflow_px`. Relative maximums are recorded but not compared, and vertical text is not measured. When no absolute maximum is declared the verdict is `available: false` with a reason.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -3825,7 +3825,7 @@
             }
           ],
           "default": null,
-          "description": "Text to inject as character-by-character text input."
+          "description": "Text for the focused input. It replaces the input's current text (a prefilled name included)."
         }
       },
       "required": [

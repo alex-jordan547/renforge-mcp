@@ -460,7 +460,11 @@ Notes:
   `types=[…]`, or `layers=[…]` only when needed.
 - If `truncated` is true, `omitted.by_reason` identifies a traversal cap and
   `limits` reports the effective bound; do not treat that response as a complete
-  inventory.
+  inventory. `max_controls` counts controls left out by the control collector's
+  own cap of 400, which applies whatever `max_nodes` is, and `max_menu_entries`
+  counts active-menu entries past that cap, which are not read as menu entries;
+  `max_menu_entries_unread` counts items past the cap whose `action` or
+  `caption` could not be read, by which that count may be short.
 - `max_text_chars` bounds node text, screen names, roles, actions, tags, layers,
   and types; truncated values retain up to that many characters and end with `…`.
   IDs use a fixed 256-character cap so they remain stable across output budgets
@@ -516,6 +520,69 @@ renforge_estimate_translation(before_path=idle.path, after_path=hover.path, ...)
 Re-list UI elements after every capture or screenshot when using `expected_frame_id`
 guards: each capture hashes a new frame.
 
+## Control discovery
+
+`renforge_list_ui_elements`, `renforge_hit_test`, `renforge_scene_tree`,
+`renforge_hover_element`, `renforge_get_ui_element_bounds`, and
+`renforge_list_choices` share one control collector built from Ren'Py's own
+render and focus data (`renforge_click_at` is coordinate dispatch and does not
+read it). UI-element IDs keep their established form: an explicit
+id, else the screen's widget name, else `screen.Action`, else `screen.text`,
+with `#2`, `#3` on repeats. Each element also carries `control_id`, a canonical
+`screen/...` id, and the UI-element tools accept either.
+
+Menu entries are identified by current engine actions on any active layer,
+independently of screen names or caption equality. Only the `MenuEntry` items
+that Ren'Py's own menu (`menu`, `nvl_menu`, `renpy.display_menu`) passes its
+screen count, so a game screen with an `items` list of its own is not a menu.
+Duplicate captions remain distinct. `renforge_list_choices` indices retain the broader textual-control
+ordering; use the returned index rather than counting menu rows yourself. A
+current menu action whose button viewport clipping hides is still listed by
+`renforge_list_ui_elements`, with `semantic=true` and `bounds=null`.
+`renforge_list_choices` and `renforge_select_choice` keep to entries with an
+on-screen focus rectangle. `renforge_click_element` refuses a control without
+one, and `renforge_hover_element` a control with neither a focus rectangle nor
+bounds, with `UI element has no pointer target`. `renforge_click_element`
+clicks a control's proven `click_point` when it has one, else the centre of
+its focus rectangle.
+
+Geometry comes from the completed frame, with transforms and clipping applied.
+`bounds=null` and `bounds_reason` explain unavailable geometry; `occurrences`
+preserves repeated placements and render paths. Bounds enclose a region and do
+not guarantee every enclosed pixel is interactive. `click_point` is a point
+proved eligible by bounded engine focus probes (and, for focus-masked buttons,
+one grid of engine hit tests over their bounds). Unproven coverage remains
+unknown rather than declaring an entire control covered from its center. A
+control on a screen behind a modal screen is covered. `renforge_hit_test`
+names what Ren'Py's own hit test would hit: `topmost` is null when the point
+hits nothing, and null with `unlisted_receiver: true` when the engine hit a
+widget the control list does not hold. Alpha inspection rasterizes completed
+renders; it does not re-render game widgets.
+
+Coordinate clicks on unfocused creator-defined displayables rest a synthetic
+cursor on the point for 0.1 seconds before mouse-down/up; a displayable whose
+hover updates later than that may miss the click. The bridge serializes this
+fallback and replies after clearing its cursor/button state; a 0.75-second
+lease and an interaction-generation guard prevent delayed clicks from starting
+in a different interaction. `expected_frame_id` and `expected_screenshot` are
+checked when the request arrives; frame changes within the same interaction
+before the delayed press are not re-checked. Ordinary focused controls keep
+their immediate dispatch path. Custom displayables may still have no semantic control
+ID; an empty control list does not prove that no clickable content exists.
+
+`renforge_scene_tree` reports on-screen custom event handlers whose semantics
+are unsupported as input candidates, with their screen/layer and geometry when
+established. Handlers with nothing to point at (hidden, or at most one pixel,
+such as gamepad and key listeners) are left out. These regions have no inferred
+action, label, sensitivity, or clickability. A custom region may render across
+the entire frame, so its enclosing bounds can be too broad to locate a specific
+hotspot.
+
+`renforge_send_input` text replaces the contents of the focused Ren'Py `Input`
+through its input value, so a prefilled name is replaced rather than appended
+to, and the input's allow/exclude/length filters apply (a length of 0 is no
+limit). An input value or callback that raises is reported as the error.
+
 ## Tool catalogue
 
 ### Discovery and static analysis
@@ -544,7 +611,7 @@ guards: each capture hashes a new frame.
 | `renforge_game_state_compact` | Bounded state (`state_profile=interaction` by default); select variables by name or prefix; supports serialization limits. |
 | `renforge_advance` | Advance the current dialogue. |
 | `renforge_control` | Run one action: `advance`, `rollback`, `toggle_skip`, `toggle_auto`, `toggle_afm`, `game_menu`, `hide_windows`, `quick_save`, `quick_load`, `reload_script`, `restart_interaction`, or `quit`. Emits correlated business events; `wait_for_effect=true` waits for the matching event. |
-| `renforge_send_input` | Send exactly one `text`, named `key`, or logical-coordinate `scroll` operation. Text posts character-by-character events to a focused Ren'Py `Input`; `submit=true` presses Enter. Supported keys include `enter`, `esc`, arrows, `pageup`, `pagedown`, `backspace`, `delete`, `home`, `end`, `space`, `tab`, and `f1`-`f12`. Scroll uses `{"x": ..., "y": ..., "direction": "up"|"down", "amount": 1}`. |
+| `renforge_send_input` | Send exactly one `text`, named `key`, or logical-coordinate `scroll` operation. Text replaces the contents of a focused Ren'Py `Input` (falling back to character events when needed); `submit=true` presses Enter. Supported keys include `enter`, `esc`, arrows, `pageup`, `pagedown`, `backspace`, `delete`, `home`, `end`, `space`, `tab`, and `f1`-`f12`. Scroll uses `{"x": ..., "y": ..., "direction": "up"|"down", "amount": 1}`. |
 | `renforge_saves` | Run `save`, `load`, `list`, `list_user`, or `import` for named slots. `list` reads the running session; `list_user` observes host slots without a running game; `import` copies selected host slots (`slot`, `slots`, or a glob `pattern`) into a session launched with `savedir=temporary` (any other session, including `savedir=<path>`, is refused with `SAVE_IMPORT_NOT_ISOLATED`). `import` returns `imported` (`name`, `files`, `directory` per slot), `missing` (requested names with no host slot), and `refused` (`name`, `file`, `reason`) for each slot file it would not copy: `reason` is `link`, `not_regular`, `too_large`, or `unreadable`, and `file` is null when the slot's whole host folder was refused because it was swapped for a link. A slot counts as imported only when its save file was copied (its `.save.json` sidecar is copied only with it), and `ok` is false with `NO_MATCHING_SAVE_SLOTS` when nothing was. Save/load require `slot`, a slot name such as `1-1` or `quick-1`: one that is a path (absolute, with a drive, a `/` or `\` separator, a `:` (Windows stream syntax), or `.`/`..`) is refused with `SAVE_SLOT_INVALID` before the game is asked, since Ren'Py would join it onto its save folder; save accepts optional `extra_info`; load returns `restored_label`; `list` accepts an optional `regexp` (applied by Ren'Py) and `list_user` an optional glob `pattern`; both return `name`, `extra_info`, and `mtime` without screenshots. |
 | `renforge_screenshot` | Capture a frame; width, height, crop, scale, and `grid`/`rulers`/`crosshair` overlays are optional. Passing only one of `width`/`height` keeps the game's aspect ratio. |
 
@@ -552,22 +619,22 @@ guards: each capture hashes a new frame.
 
 | Tool | Purpose |
 | --- | --- |
-| `renforge_list_choices` | Visible narrative choices. |
+| `renforge_list_choices` | Current engine menu entries across layers that have an on-screen focus rectangle (clipped entries are left out). Use the returned indices; they retain legacy textual-control ordering. |
 | `renforge_select_choice` | Select a choice by text, preferably, or index. |
-| `renforge_list_ui_elements` | Visible focusable controls: semantic `id`, text, role, screen, `action`, bounds, center, `zorder`, `covered`, `clickable`, and `frame_id`. Coordinates are logical Ren'Py space. |
-| `renforge_hover_element` | Move the pointer over a control by ID or text without clicking. Supports `exact`, `screen`, and `expected_frame_id`. |
+| `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds; click and hover refuse it with `UI element has no pointer target`. Coordinates are logical Ren'Py space. |
+| `renforge_hover_element` | Move the pointer over a control by ID or text without clicking, at the point a click would use. Supports `exact`, `screen`, and `expected_frame_id`. Refused with `UI element has no eligible click` when other controls take every point of it (`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer). |
 | `renforge_get_ui_element_bounds` | Report `focus_bounds` and, for `ImageButton` controls, rendered `painted_bounds` for the active state. Returns `painted_bounds_available: false` with a reason when the painted content cannot be measured. |
-| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point. |
+| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point. A listed control without a focus rectangle is refused with `UI element has no pointer target`. |
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
 | `renforge_click_at` | Click `logical` or `screenshot` coordinates, with `expected_frame_id` and `expected_state` guards. |
-| `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. |
+| `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. `topmost` is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |
 | `renforge_capture_screenshot` | Persist the current frame as a named PNG under `<project>/.renforge/captures/` and return `path`, `relative_path`, SHA-256, and dimensions for later diff/translation tools. |
 | `renforge_estimate_translation` | Estimate `dx`/`dy` between two saved PNGs with Pillow, returning `confidence`, `support`, and explicit unavailability when the measure is ambiguous. Search work is bounded; use a tighter region or lower `max_shift` when needed. |
 | `renforge_find_image_on_screen` | Locate a local PNG template in the current frame and return confidence, bounds, center, and frame guard. |
 | `renforge_get_displayable_bounds` | Report the logical bounds and center where a shown image tag was rendered. |
 | `renforge_position_element` | Reposition a shown image tag live (`xpos`, `ypos`, anchors, align, offsets, `zoom`, `rotate`) and return its new bounds. |
 | `renforge_diff_screenshots` | Diff two frames (or a saved PNG against the live frame) and return the changed region's bounding box. |
-| `renforge_scene_tree` | Perceive the whole scene as logical-coordinate nodes — every layer displayable, focusable control, and text block — with `id`, `type`, `bounds`, `center`, `zorder`, `screen`, and an `omitted` completeness hint. Unlike `renforge_list_ui_elements` (focusables only) it also reports non-focusable text and images. `detail` is `semantic` (default), `layout`, or `raw`; `layers`/`types`/`screen`/`ids` scope it; `include=["color","style","overflow"]` adds composited colour, declared style (including integer `xmaximum`/`ymaximum`), and a text overflow verdict on `text`/`button`/`input` nodes only (`overflow` means actual vertical clipping; horizontal wrapping is reported in `overflow_axes.x`/`wrapped.x`, integer padding/margins are subtracted, vertical text is not measured; absent or relative maximums return `available: false` with a reason); `format="wireframe"` adds an ASCII map; `save_as`/`diff_against` persist and diff snapshots under `<project>/.renforge/scenes/`. |
+| `renforge_scene_tree` | Inspect a bounded scene inventory with completed-frame logical geometry — layer displayables, supported controls, and text — with `id`, `type`, `bounds`, `center`, `zorder`, `screen`, and an `omitted` completeness hint. Beyond `renforge_list_ui_elements` (supported controls/menu actions) it also reports non-focusable text and images. `detail` is `semantic` (default), `layout`, or `raw`; `layers`/`types`/`screen`/`ids` scope it; `include=["color","style","overflow"]` adds composited colour, declared style (including integer `xmaximum`/`ymaximum`), and a text overflow verdict on `text`/`button`/`input` nodes only (`overflow` means actual vertical clipping; horizontal wrapping is reported in `overflow_axes.x`/`wrapped.x`, integer padding/margins are subtracted, vertical text is not measured; absent or relative maximums return `available: false` with a reason); `format="wireframe"` adds an ASCII map; `save_as`/`diff_against` persist and diff snapshots under `<project>/.renforge/scenes/`. |
 | `renforge_measure` | Measure pixel relationships between scene nodes (by `id`) or literal bounds without vision: `align`, `gap`, `distribute`, `center`, `overlap`, `fit`, and WCAG `contrast`. Returns logical-pixel deltas and, with `tolerance`, a `pass` verdict. |
 
 ### State and controlled execution

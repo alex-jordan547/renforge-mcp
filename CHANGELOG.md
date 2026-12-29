@@ -7,10 +7,60 @@ versioning.
 
 ### Added
 
+- `renforge_list_ui_elements` also lists controls outside Ren'Py's focus list:
+  inputs, bars, viewports, drags, buttons a modal screen hides, a game's own
+  displayables that hold Ren'Py actions, `key "mousedown_1"` bindings, and menu
+  entries clipped out of view (`semantic: true`, `bounds: null` with a
+  `bounds_reason`). Each element gains `control_id` (a canonical
+  `screen/...` id that the UI-element tools also accept), `operations`,
+  `source` (`file:line`), `occurrences`, and `click_point` when a click point is
+  proven. Existing element ids keep their form. A drawn button with no action
+  is listed with `enabled: false`.
+- `renforge_scene_tree` reports `input_candidates`: custom displayables that
+  handle input themselves, with no inferred action. Controls beyond the
+  collector's cap of 400 are counted in `omitted.by_reason.max_controls`, and
+  menu entries past it in `omitted.by_reason.max_menu_entries`, with
+  `truncated: true`; items past the cap that cannot be read are counted in
+  `max_menu_entries_unread` instead of stopping the scan.
+
 ### Changed
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- The UI tools share one control collector built from Ren'Py's own render and
+  focus data. Bounds come from the completed frame, with transforms and
+  clipping; `covered` and `clickable` follow the engine's own hit test,
+  including modal screens and focus-masked buttons (a masked button's bounds
+  are the region a click reaches).
+- `renforge_hit_test` names what the engine's hit test reaches: `topmost` is
+  null when the point hits nothing, and null with `unlisted_receiver: true`
+  when the engine hit a widget the control list does not hold.
+- `renforge_hover_element` moves to the point a click would use, and refuses a
+  control other controls cover with `UI element has no eligible click` (or
+  `UI element has no pointer target`).
+- `renforge_get_ui_element_bounds` reports `painted_bounds_source:
+  "completed-render-alpha"` (was `rendered-alpha`).
+- `renforge_list_choices` lists the entries of the active Ren'Py menu on any
+  screen and layer that have an on-screen focus rectangle, rather than
+  controls on a screen named `choice`. Only items Ren'Py's own menu built
+  count, so a game screen with `items` of its own (an inventory) is no menu.
+  Duplicate captions stay distinct.
+- `renforge_click_element` clicks a control's proven `click_point` when it
+  has one, else the centre of its focus rectangle. It refuses a listed control
+  without a focus rectangle (a clipped menu entry, a click-anywhere key
+  binding, a game's own displayable) with `UI element has no pointer target`,
+  and `renforge_hover_element` refuses one with no bounds either.
+- `renforge_send_input` text replaces the focused input's text (a prefilled
+  name included) and applies its allow/exclude/length filters; the reply
+  carries `replaced: true`, and `text=""` clears the input. Text the input
+  refuses returns `text_rejected`, and an error raised by the input's value or
+  callback is returned, leaving the input's text as it was.
+- `renforge_click_at` accepts fractional coordinates, and a point outside the
+  screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
+  and `renforge_send_input` scroll) returns `point is outside the screenshot`.
+  A click on a game displayable that decides hover while rendering is
+  delivered after the pointer has rested on it for 0.1 seconds, and the reply
+  comes after the click.
 
 ### Fixed
 

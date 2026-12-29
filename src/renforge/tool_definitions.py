@@ -530,7 +530,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active live session.",
-            "text": "Text to inject as character-by-character text input.",
+            "text": "Text for the focused input. It replaces the input's current text (a prefilled name included).",
             "key": (
                 "Readable named key such as `enter`, `esc`, an arrow, `pageup`, `pagedown`, `backspace`, `delete`, `home`, "
                 "`end`, `space`, `tab`, or a function key."
@@ -635,8 +635,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_list_choices": ToolDefinition(
         description=(
-            "List on-screen menu choices with index and text ordering. Call before `renforge_select_choice` to pick valid entries "
-            "for the current menu state."
+            "List the active engine menu's entries across runtime layers that have an on-screen focus rectangle. Use the "
+            "returned indices with renforge_select_choice; they retain legacy textual-control ordering and need not be "
+            "contiguous. Duplicate captions remain distinct. Entries clipped out of view are left out."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -677,7 +678,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_list_ui_elements": ToolDefinition(
         description=(
-            "List focusable UI elements with bounds and element metadata. Use this first for semantic interaction planning; "
+            "List supported controls and engine menu actions with canonical IDs, operations, and logical bounds when available. "
+            "Clipped menu actions are listed with `semantic=true` and no bounds; click and hover refuse them with "
+            "`UI element has no pointer target`. Use this first for semantic interaction planning; "
             "it is narrower than a full scene readout and aligned to click/hover workflows."
         ),
         annotations=_ann(
@@ -696,7 +699,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_click_element": ToolDefinition(
         description=(
             "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and "
-            "returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback."
+            "returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback. "
+            "Refused with `UI element has no pointer target` for a listed control without a focus rectangle."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -719,7 +723,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_hover_element": ToolDefinition(
         description=(
             "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states "
-            "or tooltips."
+            "or tooltips. Refused with `UI element has no eligible click` when other controls take every point of it "
+            "(`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer)."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -1023,7 +1028,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_hit_test": ToolDefinition(
         description=(
             "Inspect which interactive nodes sit under a coordinate. Use this when click targets look stale or overlays may absorb "
-            "events, and prefer semantic selectors once ambiguity is resolved."
+            "events, and prefer semantic selectors once ambiguity is resolved. `topmost` is null with "
+            "`unlisted_receiver=true` when the engine hit a widget the control list does not hold."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -1041,8 +1047,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_scene_tree": ToolDefinition(
         description=(
-            "Read the full scene graph (logical scene data). Unlike `renforge_list_ui_elements` this is broad and includes non-"
-            "focusable nodes, so use it for full-tree inspection when semantic selectors are ambiguous. `save_as` or "
+            "Inspect a bounded scene inventory with completed-frame logical geometry where established. Beyond "
+            "renforge_list_ui_elements it includes non-focusable nodes and uncertain custom input. Use this when "
+            "semantic selectors are ambiguous. `save_as` or "
             "`diff_against` may create `.renforge/scenes/`; `save_as` writes and overwrites the named JSON snapshot. Omit both "
             "options for read-only inspection. With `include=[\"overflow\"]` only `text`, `button`, and `input` nodes get an "
             "overflow verdict: the effective ceiling is the tighter of the widget's absolute `xmaximum`/`ymaximum` "

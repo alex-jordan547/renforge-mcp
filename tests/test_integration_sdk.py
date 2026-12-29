@@ -507,6 +507,7 @@ def test_live_send_input_traverses_real_renpy_input(sdk, demo_copy: Path) -> Non
             "mode": "text",
             "characters": 4,
             "submitted": True,
+            "replaced": True,
         }
 
         for _ in range(40):
@@ -770,7 +771,7 @@ def test_live_imagebutton_hover_bounds_and_capture(sdk, demo_copy: Path) -> None
         bounds = client.get_ui_element_bounds(id=button["id"])
         assert bounds["ok"] is True, bounds
         assert bounds["painted_bounds_available"] is True, bounds
-        assert bounds["painted_bounds_source"] == "rendered-alpha"
+        assert bounds["painted_bounds_source"] == "completed-render-alpha"
         assert bounds["state"] == "idle"
         focus = bounds["focus_bounds"]
         painted = bounds["painted_bounds"]
@@ -942,7 +943,7 @@ def test_live_scene_tree_perceives_layers_text_and_measures(sdk, demo_copy: Path
         assert what, "no dialogue text appeared"
 
         scene = client.scene_tree(include=["style"])
-        assert scene["ok"] is True
+        assert scene["ok"] is True, scene
         assert scene["window"]["width"] > 0
         assert scene["coordinate_space"] == "logical"
         assert "omitted" in scene
@@ -973,6 +974,148 @@ def test_live_scene_tree_perceives_layers_text_and_measures(sdk, demo_copy: Path
 
         errors = live.get_errors(str(demo_copy))
         assert errors.get("ok") is True, errors
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_coordinate_click_supports_render_hover_custom_displayable(sdk, tmp_path: Path) -> None:
+    """A game displayable that decides hover in render gets a click only after a hovered frame."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    project = tmp_path / "render_hover_input"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('''
+init python:
+    import pygame_sdl2
+    class RenderHoverTarget(renpy.Displayable):
+        def __init__(self):
+            super(RenderHoverTarget, self).__init__()
+            self.pointer = (-1, -1)
+            self.hover = False
+        def render(self, width, height, st, at):
+            result = renpy.render(Solid("#4488ff", xsize=120, ysize=80), width, height, st, at)
+            self.hover = result.is_pixel_opaque(*self.pointer)
+            return result
+        def event(self, ev, x, y, st):
+            self.pointer = (x, y)
+            renpy.redraw(self, 0)
+            if ev.type == pygame_sdl2.MOUSEBUTTONUP and ev.button == 1 and self.hover:
+                renpy.store.rf_clicked = True
+                return True
+screen target():
+    add RenderHoverTarget() xpos 240 ypos 180
+default rf_clicked = False
+label main_menu:
+    jump start
+label start:
+    call screen target
+    "Clicked."
+    return
+''', encoding="utf-8")
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
+        # get_state does not list screens; ask for the target screen itself.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            inspected = session.client.inspect_screen("target")
+            if inspected.get("active") is True:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("the target screen never showed: %r" % (inspected,))
+        reply = session.client.click_at(270, 200)
+        assert reply["ok"], reply
+        assert session.client.get_var("rf_clicked") is True
+        assert session.client.eval_expr('__import__("renpy").test.testmouse.mouse_pos') is None
+
+
+def _clipped_menu_project(tmp_path: Path) -> Path:
+    """A menu on a custom choice layer whose scaled viewport clips its entries."""
+    project = tmp_path / "menu_geometry"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('''
+define config.layers = ["master", "transient", "screens", "overlay", "branch_layer"]
+define config.choice_layer = "branch_layer"
+default rf_selected = 0
+screen branch_picker(items):
+    viewport id "scroller":
+        xpos 100 ypos 80 xsize 600 ysize 100
+        draggable True mousewheel True
+        at Transform(zoom=0.5)
+        vbox:
+            for item in items:
+                textbutton item.caption action item.action ysize 90
+label main_menu:
+    jump start
+label start:
+    menu (screen="branch_picker"):
+        "Choose an entry."
+        "Repeat":
+            $ rf_selected = 1
+        "Repeat":
+            $ rf_selected = 2
+        "Last":
+            $ rf_selected = 3
+    "Selected."
+    return
+''', encoding="utf-8")
+    return project
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
+    """Entries a scaled viewport clips are listed as controls; the choice tools keep to the visible one."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    project = _clipped_menu_project(tmp_path)
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
+        deadline = time.monotonic() + 15
+        choices = []
+        while time.monotonic() < deadline:
+            choices = session.client.list_menu_choices()
+            if choices:
+                break
+            time.sleep(0.1)
+        # The 50-pixel viewport shows the first entry and the top of the second;
+        # "Last" is clipped out of view and has no focus rectangle.
+        assert [choice["text"] for choice in choices] == ["Repeat", "Repeat"]
+        listed = session.client.list_ui_elements()
+        menu = [item for item in listed
+                if item["screen"] == "branch_picker" and item["role"] == "button" and item.get("semantic")]
+        assert len(menu) == 3, listed
+        assert all(item["enabled"] and item["clickable"] for item in menu)
+        # list_ui_elements keeps its own ids; control_id is the engine menu item.
+        assert {item["control_id"] for item in menu} == {
+            "branch_picker/item/0", "branch_picker/item/1", "branch_picker/item/2"}
+        # Clipped entries have no focus rectangle but still name their source line.
+        assert all(item["source"] and item["source"].startswith("game/") for item in menu), menu
+        viewport = next(item for item in listed if item["role"] == "viewport")
+        assert viewport["bounds"] == {"x": 100, "y": 80, "width": 300, "height": 50}, viewport
+        assert session.client.request("select_choice", {"text": "Last", "index": None}) == {
+            "ok": False, "error": "no choice matching 'Last'/None"}
+        for command in ("click_element", "hover_element"):
+            reply = session.client.request(command, {"id": "branch_picker/item/2"})
+            assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+        assert session.client.get_var("rf_selected") == 0
+        assert session.client.select_choice(text="Repeat")["ok"] is True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and session.client.get_var("rf_selected") != 1:
+            time.sleep(0.1)
+        assert session.client.get_var("rf_selected") == 1
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="autopilot needs a display (set DISPLAY, or run under xvfb)")
+def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path) -> None:
+    """Autopilot explores the entries the pointer can reach and does not abort on clipped ones."""
+    from renforge.autopilot import autopilot
+    from renforge.project import RenpyProject
+
+    report = autopilot(sdk, RenpyProject(_clipped_menu_project(tmp_path)), max_runs=3, max_steps=12, settle=0.5)
+
+    assert report["ok"] is True, report
+    assert report["crashes"] == []
+    assert report["labels_unreached"] == []
+    assert report["choices_explored"] >= 1
+
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
 def test_live_scene_tree_ids_are_unique_across_layers(sdk, demo_copy: Path) -> None:

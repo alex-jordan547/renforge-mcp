@@ -18,6 +18,7 @@ src/renforge/
     inspection.py   # screenshots, scene tree, measure
     scenarios.py    # run_scenario, autopilot
     content_build.py # assets, translations, builds, docs
+  interaction.py    # control ids, roles and operations shared with the injected bridge
   bridge/           # in-game .rpy bridge, launcher, and client
   tools/
     live.py         # running-game control (launch, eval, screenshot, ...)
@@ -171,3 +172,36 @@ and validated parameters, then allows or denies them inside `_log_tool_call`
 before the live implementation runs. MCP `ToolAnnotations` remain static
 discovery hints; this layer is invocation-time enforcement. Defaults stay
 permissive (`RENFORGE_POLICY=off`). See [POLICY.md](POLICY.md).
+
+## Shared control contract and discovery
+
+`interaction.py` owns control IDs, role normalization, and widget operation
+projection. It uses only the standard library and supports the Python runtime
+embedded in Ren'Py 8.0 onward. The host imports it normally.
+`bridge_payload()` embeds its exact source into the one owned bridge artifact
+and executes it in an ordinary module outside Ren'Py store/rollback. No
+installed RenForge package is required inside the engine, and games cannot
+overwrite the contract's builtin names. Bridge runtime tests execute this same
+assembled payload.
+
+The bridge collects controls once per request from engine focus records,
+supported widgets, and active screen menu entries across all runtime layers,
+in one bounded scene inventory. `renforge_list_ui_elements`, `hit_test`,
+`scene_tree`, `hover_element`, `get_ui_element_bounds`, and `list_choices`
+reuse those records. `click_at` is coordinate dispatch, not a reader of these
+records: it clicks through Ren'Py's own focus at the point, or, for a game
+displayable that decides hover while rendering, holds the pointer at that
+coordinate and clicks it shortly after. The collector assigns widget facts and IDs
+once, using named widgets from actual owning screen instances rather than
+another lookup by screen name. Menu actions are associated by identity;
+captions provide displayed text rather than matching keys.
+
+A bounded walk of the completed Render graph joins `render_of` identities to
+logical geometry, composing reverse transforms, offsets, and clipping. Repeated
+placements retain render paths. Inspection neither runs displayable input nor
+calls displayable render methods. Alpha inspection rasterizes cached renders.
+Perspective or unavailable geometry remains explicit. Known focus/mask checks
+prove candidate click points; failing a center probe does not prove full
+coverage. Unhandled custom event implementations are reported as uncertain
+input regions; no game class names, action-field conventions, flags, or labels
+classify them.

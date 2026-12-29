@@ -1702,30 +1702,14 @@ def _import_into_owned_session(
         return import_selected_slots(selection, destination, project_root=project_root)
 
 
-def _filter_narrative_choices(raw_choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only choices that come from the active narrative choice screen."""
-
-    choices: list[dict[str, Any]] = []
-    for choice in raw_choices:
-        if not isinstance(choice, dict):
-            continue
-        if choice.get("screen") == "choice":
-            choices.append(choice)
-    return choices
-
-
 def list_choices(project_path: str) -> dict:
-    def _handler(client: BridgeClient) -> dict:
-        state = client.get_state()
-        if not bool(state.get("menu")):
-            return {"ok": True, "choices": []}
+    """List the choices of the menu the game is showing now.
 
-        raw_choices = client.list_choices()
-        if not isinstance(raw_choices, list):
-            raw_choices = []
-        return {"ok": True, "choices": _filter_narrative_choices(raw_choices)}
-
-    return _with_client(project_path, _handler)
+    They are the visible controls backed by the active Ren'Py menu's
+    ``items``, whatever the menu screen is called (custom and NVL included).
+    """
+    return _with_client(project_path, lambda client: {
+        "ok": True, "choices": client.list_menu_choices()})
 
 
 def select_choice(project_path: str, text: str | None = None, index: int | None = None) -> dict:

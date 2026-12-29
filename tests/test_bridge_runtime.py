@@ -18,34 +18,20 @@ import types
 from pathlib import Path
 
 import pytest
+from bridge_harness import (
+    _FakeFocus,
+    _FakeInput,
+    _FakeWidget,
+    _completed_render,
+    _count_inventories,
+    _exec_bridge_with_env,
+    _fake_renpy,
+    _load_bridge_body,
+    _menu_entry,
+    _seed_starting_bridge,
+)
 
 from renforge.bridge.client import BridgeClient, BridgeConfig, BridgeProtocolError
-
-
-def _load_bridge_body():
-    """The Python body of the injected (guarded) bridge's ``init python:`` block, dedented."""
-    from renforge.bridge.launcher import bridge_payload
-
-    lines = bridge_payload().decode("utf-8").splitlines()
-    assert lines[0].strip() == "init python:"
-    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:])
-
-
-class _GameCharacter:
-    """A game's ``define id = Character("Id")``; calling it would say a line."""
-
-    def __init__(self, name):
-        self.name = name
-
-    def __call__(self, what, *args, **kwargs):
-        raise AssertionError("the bridge called the game's %r Character" % self.name)
-
-
-def _game_store_names():
-    """Store variables games define over builtins and the bridge's imports."""
-    names = {name: _GameCharacter(name) for name in ("id", "max", "min", "len", "type", "map", "next", "all")}
-    names.update(types=["sword", "shield"], json={"save": 1})
-    return names
 
 
 def _load_editor_body():
@@ -61,46 +47,6 @@ def _load_editor_body():
             break
         body.append(line[4:] if line.startswith("    ") else line)
     return "\n".join(body)
-
-
-class _FakeWidget:
-    def __init__(self, text):
-        self._text = text
-
-    def _tts_all(self, raw=False):
-        return self._text
-
-
-class _FakeRect:
-    def __init__(self, left, top, width, height):
-        self.left = left
-        self.top = top
-        self.width = width
-        self.height = height
-
-
-class _FakeSurface:
-    def __init__(self, rect):
-        self._rect = rect
-
-    def get_bounding_rect(self, min_alpha=1):
-        return self._rect
-
-
-class _FakeImageButtonWidget:
-    state_children = True
-
-    def __init__(self, text, alpha_rect=(4, 6, 80, 14)):
-        self._text = text
-        self._alpha_rect = _FakeRect(*alpha_rect)
-        self._child = object()
-        self.style = types.SimpleNamespace(prefix="idle_")
-
-    def _tts_all(self, raw=False):
-        return self._text
-
-    def get_child(self):
-        return self._child
 
 
 class _FakeTextDisplayable:
@@ -148,289 +94,6 @@ class _FakeChildrenButtonDisplayable:
         self.style = types.SimpleNamespace(**style)
 
 
-class _FakeFocus:
-    def __init__(self, text, x, y, w, h, widget=None):
-        if widget is not None:
-            self.widget = widget
-        else:
-            self.widget = _FakeWidget(text) if text is not None else None
-        self.x, self.y, self.w, self.h = x, y, w, h
-
-
-class _FakeInput:
-    pass
-
-
-def _fake_renpy(store):
-    config = types.SimpleNamespace(
-        basedir="",
-        label_callbacks=[],
-        periodic_callbacks=[],
-        all_character_callbacks=[],
-        exception_handler=None,
-    )
-    renpy = types.ModuleType("renpy")
-    renpy.store = store
-    renpy.config = config
-    renpy.screenshot_to_bytes = lambda size: b"\x89PNG\r\n_fake_frame_"
-    renpy.get_showing_tags = lambda: ["bg", "eileen"]
-    renpy._queued_events = []
-    renpy._pygame_events = []
-    renpy._ran_actions = []
-    renpy._invoked = []
-    renpy.exports = types.SimpleNamespace(
-        queue_event=lambda name, **kw: renpy._queued_events.append(name)
-    )
-    renpy.run = lambda action, *a, **k: renpy._ran_actions.append(action) or action
-    renpy.invoke_in_main_thread = lambda fn, *a, **k: renpy._invoked.append((fn, a, k)) or fn(*a, **k)
-    renpy.reload_script = lambda: renpy._invoked.append(("reload_script",))
-    renpy.restart_interaction = lambda: renpy._invoked.append(("restart_interaction",))
-    renpy.quit = lambda: renpy._invoked.append(("quit",))
-
-    # Minimal focus + input system mirroring Ren'Py's runtime shape.
-    load_button = _FakeImageButtonWidget("Load icon")
-    focus_list = [
-        _FakeFocus(None, None, None, None, None),  # the "default" whole-screen focus
-        _FakeFocus("Alpha choice", 10, 10, 100, 20),
-        _FakeFocus("Beta choice", 10, 40, 100, 20),
-        _FakeFocus("Load icon", 200, 100, 100, 30, widget=load_button),
-    ]
-    renpy._focused_widget = None
-    renpy.display = types.SimpleNamespace(
-        focus=types.SimpleNamespace(
-            focus_list=focus_list,
-            get_focused=lambda: renpy._focused_widget,
-        ),
-        behavior=types.SimpleNamespace(Input=_FakeInput),
-        interface=types.SimpleNamespace(mouse_focused=False, ignore_touch=False),
-    )
-    renpy._clicks = []
-    renpy._moves = []
-
-    def _move_mouse(x, y):
-        renpy._moves.append((x, y))
-        renpy.test.testmouse.mouse_pos = (x, y)
-
-    def _click_mouse(button, x, y):
-        renpy._clicks.append((button, x, y))
-
-    def _find_focus(pattern, raw=False):
-        for focus in focus_list:
-            if focus.widget is None:
-                continue
-            if pattern.lower() in focus.widget._tts_all(raw).lower():
-                return focus
-        return None
-
-    def _find_position(focus, _position):
-        return (focus.x + focus.w // 2, focus.y + focus.h // 2)
-
-    renpy.test = types.SimpleNamespace(
-        testfocus=types.SimpleNamespace(find_focus=_find_focus, find_position=_find_position),
-        testmouse=types.SimpleNamespace(
-            click_mouse=_click_mouse,
-            move_mouse=_move_mouse,
-            mouse_pos=None,
-            mouse_buttons=[False, False, False],
-        ),
-    )
-
-    # Displayable bounds + live repositioning. `_shown` maps a tag to its
-    # rendered [x, y, w, h]; show() mutates it from the Transform's placement so
-    # a reposition round-trips through get_image_bounds like the real engine.
-    renpy._shown = {"eileen": [400, 300, 200, 400]}
-    renpy.config.screen_width = 1920
-    renpy.config.screen_height = 1080
-
-    def _get_image_bounds(tag, layer=None):
-        box = renpy._shown.get(tag)
-        return tuple(box) if box else None
-
-    renpy.get_image_bounds = _get_image_bounds
-
-    class _FakeTransform:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-    renpy.store.Transform = _FakeTransform
-
-    def _show(name, at_list=None, layer=None, **kwargs):
-        tag = str(name).split()[0]
-        box = renpy._shown.setdefault(tag, [0, 0, 100, 100])
-        for transform in at_list or []:
-            placement = getattr(transform, "kwargs", {})
-            if "xpos" in placement:
-                box[0] = int(placement["xpos"])
-            if "ypos" in placement:
-                box[1] = int(placement["ypos"])
-
-    renpy.show = _show
-
-    def _render_to_surface(child, width, height, resize=True):
-        for focus in focus_list:
-            widget = getattr(focus, "widget", None)
-            if widget is None or not callable(getattr(widget, "get_child", None)):
-                continue
-            if widget.get_child() is child and hasattr(widget, "_alpha_rect"):
-                return _FakeSurface(widget._alpha_rect)
-        return _FakeSurface(_FakeRect(0, 0, 0, 0))
-
-    renpy.render_to_surface = _render_to_surface
-    return renpy
-
-
-@pytest.fixture
-def running_bridge(tmp_path, monkeypatch):
-    """The guarded bridge body run against a stand-in ``renpy`` and a store that shadows builtins."""
-    import stat
-
-    from renforge.bridge.control import read_bridge_info, write_starting_bridge_info
-
-    project_root = tmp_path.resolve(strict=True)
-    session_id = "a" * 32
-    token = "b" * 64
-
-    write_starting_bridge_info(project_root, session_id=session_id, token=token)
-
-    monkeypatch.setenv("RENFORGE_BRIDGE_TOKEN", token)
-    monkeypatch.setenv("RENFORGE_BRIDGE_SESSION_ID", session_id)
-    monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
-    monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
-
-    store = types.SimpleNamespace(score=7, player_name="Rin", _hidden="x")
-
-    class _QuickSave:
-        def __call__(self):
-            return ("QuickSave",)
-
-    class _QuickLoad:
-        def __call__(self, confirm=True):
-            return ("QuickLoad", confirm)
-
-    store.QuickSave = _QuickSave()
-    store.QuickLoad = _QuickLoad()
-
-    renpy = _fake_renpy(store)
-    renpy.config.basedir = str(project_root)
-
-    class _FakeEvent:
-        def __init__(self, event_type, attributes=None):
-            self.type = event_type
-            for name, value in (attributes or {}).items():
-                setattr(self, name, value)
-
-    pygame = types.ModuleType("pygame_sdl2")
-    pygame.TEXTINPUT = 1
-    pygame.KEYDOWN = 2
-    pygame.KEYUP = 3
-    pygame.MOUSEMOTION = 6
-    pygame.MOUSEBUTTONDOWN = 4
-    pygame.MOUSEBUTTONUP = 5
-    pygame.K_F1 = 101
-    pygame.K_F2 = 102
-    pygame.K_F3 = 103
-    pygame.K_F4 = 104
-    pygame.K_F5 = 105
-    pygame.K_F6 = 106
-    pygame.K_F7 = 107
-    pygame.K_F8 = 108
-    pygame.K_F9 = 109
-    pygame.K_F10 = 110
-    pygame.K_F11 = 111
-    pygame.K_F12 = 112
-    pygame.KMOD_NONE = 0
-    pygame.event = types.SimpleNamespace(
-        Event=_FakeEvent,
-        post=lambda event: renpy._pygame_events.append(event),
-    )
-    monkeypatch.setitem(__import__("sys").modules, "pygame_sdl2", pygame)
-
-    # Bridge keeps runtime state on a sys.modules entry so saves stay picklable.
-    import sys
-
-    sys.modules.pop("_renforge_runtime", None)
-
-    class RevertableObject(object):
-        """Ren'Py's store `object`: its changes are logged for rollback and saved."""
-
-    globs = {"__name__": "bridge_rpy", "renpy": renpy, "object": RevertableObject, **_game_store_names()}
-    exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
-    # Runtime state is never a revertable object, so saves never pickle it.
-    assert not isinstance(sys.modules["_renforge_runtime"].bridge, RevertableObject)
-    # The bridge never replaces a game's own store variables.
-    assert globs["types"] == ["sword", "shield"] and globs["json"] == {"save": 1}
-
-    runtime = sys.modules.get("_renforge_runtime")
-    bridge = getattr(runtime, "bridge", None)
-    assert bridge is not None, "bridge did not start"
-
-    # Stand in for Ren'Py's main thread: keep draining the request queue.
-    stop = threading.Event()
-
-    def pump():
-        while not stop.is_set():
-            globs["renforge_drain_bridge"]()
-            time.sleep(0.005)
-
-    pump_thread = threading.Thread(target=pump, daemon=True)
-    pump_thread.start()
-
-    # Wait for the listener to publish ready metadata under the private control path.
-    info_path = project_root / ".renforge" / "control" / "bridge.json"
-    ready_info = None
-    for _ in range(300):
-        try:
-            ready_info = read_bridge_info(
-                project_root,
-                require_ready=True,
-                expected_session_id=session_id,
-            )
-            break
-        except Exception:
-            pass
-        time.sleep(0.01)
-    assert ready_info is not None, "bridge did not publish valid ready metadata"
-    assert ready_info.session_id == session_id
-    assert ready_info.token == token
-    assert ready_info.project_root == str(project_root)
-    assert ready_info.host == "127.0.0.1"
-    assert 1 <= ready_info.port <= 65535
-    # POSIX private mode is 0600. Windows st_mode is not a real Unix mode
-    # (often 0o666); ownership is enforced via the protected DACL instead.
-    import os
-
-    if os.name != "nt":
-        mode = stat.S_IMODE(info_path.lstat().st_mode)
-        assert mode == 0o600
-    else:
-        from renforge.util.files import _win_validate_protected_dacl
-
-        _win_validate_protected_dacl(info_path)
-    assert not info_path.is_symlink()
-    assert not (project_root / ".renforge" / "bridge.json").exists()
-
-    client = BridgeClient(
-        BridgeConfig(
-            host=ready_info.host,
-            port=ready_info.port,
-            token=ready_info.token,
-        )
-    )
-    env = types.SimpleNamespace(
-        client=client,
-        store=store,
-        renpy=renpy,
-        globs=globs,
-        project_root=project_root,
-        session_id=session_id,
-        token=token,
-    )
-    yield env
-
-    stop.set()
-    bridge.stop.set()
-
-
 def test_listener_listens_before_publishing_ready_metadata() -> None:
     """Clients must never observe a ready record before accept() can succeed."""
     body = _load_bridge_body()
@@ -441,48 +104,6 @@ def test_listener_listens_before_publishing_ready_metadata() -> None:
     assert listener.index("server.listen(5)") < listener.index(
         "if not _renforge_publish_ready"
     )
-
-
-def _seed_starting_bridge(project_root: Path, *, session_id: str, token: str) -> None:
-    from renforge.bridge.control import write_starting_bridge_info
-
-    write_starting_bridge_info(project_root, session_id=session_id, token=token)
-
-
-def _exec_bridge_with_env(tmp_path, monkeypatch, *, env: dict[str, str], seed_starting=True):
-    import io
-    import sys
-
-    project_root = tmp_path.resolve(strict=True)
-    session_id = env.get("RENFORGE_BRIDGE_SESSION_ID", "a" * 32)
-    token = env.get("RENFORGE_BRIDGE_TOKEN", "b" * 64)
-    if seed_starting:
-        _seed_starting_bridge(project_root, session_id=session_id if len(session_id) == 32 else "a" * 32, token=token if len(token) == 64 else "b" * 64)
-
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    if "RENFORGE_BRIDGE_PROJECT_ROOT" not in env:
-        monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
-    if "RENFORGE_BRIDGE_PORT" not in env:
-        monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
-
-    store = types.SimpleNamespace()
-    renpy = _fake_renpy(store)
-    renpy.config.basedir = str(project_root)
-
-    pygame = types.ModuleType("pygame_sdl2")
-    pygame.event = types.SimpleNamespace(Event=object, post=lambda *_a, **_k: None)
-    monkeypatch.setitem(sys.modules, "pygame_sdl2", pygame)
-    sys.modules.pop("_renforge_runtime", None)
-
-    stderr = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", stderr)
-
-    globs = {"__name__": "bridge_rpy", "renpy": renpy}
-    exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
-    runtime = sys.modules.get("_renforge_runtime")
-    bridge = getattr(runtime, "bridge", None)
-    return project_root, bridge, stderr
 
 
 def test_bridge_publishes_ready_under_private_control_path(running_bridge):
@@ -666,6 +287,7 @@ def test_bridge_startup_emits_info_conflict_when_renforge_ancestor_is_symlink(tm
         time.sleep(0.01)
     assert bridge.stop.is_set()
     assert stderr.getvalue() == "RENFORGE_BRIDGE_STARTUP_ERROR=BRIDGE_INFO_CONFLICT\n"
+
 
 def test_ping_roundtrips_through_main_thread(running_bridge):
     assert running_bridge.client.ping().get("pong") is True
@@ -885,6 +507,113 @@ def test_advance_posts_dismiss_event(running_bridge):
     assert "dismiss" in running_bridge.renpy._queued_events
 
 
+def test_send_input_replaces_through_the_input_value(running_bridge):
+    class Input:
+        def __init__(self):
+            self.content = "Remy"
+            self.caret_pos = 4
+            self.value = self
+
+        def set_text(self, text):
+            self.content = text
+
+    running_bridge.renpy._focused_widget = Input()
+    reply = running_bridge.client.send_input(text="Alex", submit=True)
+
+    assert reply["ok"] is True, reply
+    assert reply["replaced"] is True
+    assert reply["characters"] == 4
+    assert running_bridge.renpy._focused_widget.content == "Alex"
+    assert running_bridge.renpy._pygame_events == []
+    assert "input_enter" in running_bridge.renpy._queued_events
+
+
+def test_action_strings_name_setvariable_function_and_character(running_bridge):
+    format_action = running_bridge.globs["_renforge_control_format_action"]
+
+    class SetVariable:
+        def __init__(self):
+            self.field = "show_button"
+            self.value = False
+
+    assert format_action(SetVariable()) == 'SetVariable("show_button", False)'
+
+    # Ren'Py mangles a common-library class named __MusicRoomPlay.
+    mangled = type("_m1_00musicroom__MusicRoomPlay", (), {"filename": "audio/theme.mp3"})
+    assert format_action(mangled()) == 'MusicRoomPlay("audio/theme.mp3")'
+
+    def GoTo():
+        pass
+
+    class Function:
+        def __init__(self, callable, args=(), kwargs=None):
+            self.callable = callable
+            self.args = args
+            self.kwargs = {} if kwargs is None else kwargs
+
+    assert format_action(Function(GoTo, kwargs={"place": "harbor"})) == (
+        'Function(GoTo, place="harbor")'
+    )
+    assert format_action(Function(GoTo, kwargs={"hard": False})) == (
+        "Function(GoTo, hard=False)"
+    )
+
+    class Person:
+        def __init__(self):
+            self.name = "Guide"
+            self.fileName = "guide"
+
+    def StartTalk(person):
+        pass
+
+    assert format_action(Function(StartTalk, args=(Person(),))) == (
+        'Function(StartTalk, "guide")'
+    )
+
+    class IfAction:
+        def __init__(self, true):
+            self.true = true
+
+    IfAction.__name__ = "If"
+    assert format_action(IfAction(Function(GoTo, kwargs={"place": "harbor"}))) == (
+        'Function(GoTo, place="harbor")'
+    )
+
+    class SetDict:
+        def __init__(self):
+            self.dict = {}
+            self.key = "flag"
+            self.value = True
+
+    assert format_action(SetDict()) == 'SetDict("flag", True)'
+
+    class ToggleDict:
+        def __init__(self):
+            self.dict = {}
+            self.key = "flag"
+            self.true_value = True
+            self.false_value = False
+
+    assert format_action(ToggleDict()) == 'ToggleDict("flag", True, False)'
+
+    class SensitiveIf:
+        def __init__(self, expression):
+            self.expression = expression
+
+    assert format_action(SensitiveIf(SetVariable())) == 'SetVariable("show_button", False)'
+
+    long_url = "https://example.test/" + ("a" * 220)
+
+    class OpenURL:
+        def __init__(self, url):
+            self.url = url
+
+    quoted = format_action(OpenURL(long_url))
+    assert quoted.startswith('OpenURL("https://example.test/')
+    assert quoted.endswith('...")')
+    assert len(quoted) == len('OpenURL("")') + 200
+
+
 def test_send_input_text_posts_textinput_per_character_and_submits(running_bridge):
     running_bridge.renpy._focused_widget = _FakeInput()
 
@@ -1045,7 +774,6 @@ def test_poll_events_captures_labels_and_say_lines(running_bridge):
     assert running_bridge.client.poll_events(since=reply["cursor"])["events"] == []
 
 
-
 def test_list_choices_reads_renpy_85_tts_raw_signature(running_bridge):
     """Ren'Py 8.5 requires ``_tts_all(raw: bool)``; no-arg calls must not blank text."""
 
@@ -1077,8 +805,8 @@ def test_list_choices_schema_is_unchanged_when_menu_items_are_active(running_bri
     running_bridge.renpy.get_screen = lambda _name: types.SimpleNamespace(
         scope={
             "items": [
-                types.SimpleNamespace(caption="Alpha choice", action=object()),
-                types.SimpleNamespace(caption="Beta choice", action=object()),
+                _menu_entry("Alpha choice", object()),
+                _menu_entry("Beta choice", object()),
             ]
         }
     )
@@ -1098,22 +826,128 @@ def test_list_menu_choices_returns_only_items_from_their_active_screen(running_b
     focus_list[3].widget._text = "Alpha choice"
 
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=object()),
-        types.SimpleNamespace(caption="Beta choice", action=object()),
-        types.SimpleNamespace(caption="Narrator caption", action=None),
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
+        _menu_entry("Narrator caption", None),
     ]
     screens = {
-        "story_menu": types.SimpleNamespace(scope={"items": menu_items}),
+        "story_menu": types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items}),
         # The HUD visibly repeats a story caption but has no menu items.
         # A single unioned caption set would falsely classify that HUD control.
         "hud": types.SimpleNamespace(scope={}),
     }
     running_bridge.renpy.get_screen = screens.get
+    focus_list[1].screen = screens["story_menu"]
+    focus_list[2].screen = screens["story_menu"]
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = menu_items[1].action
 
     assert running_bridge.client.list_menu_choices() == [
         {"index": 0, "text": "Alpha choice", "screen": "story_menu"},
         {"index": 1, "text": "Beta choice", "screen": "story_menu"},
     ]
+
+
+def _items_screen(running_bridge, screen_name, items):
+    """Two focused buttons on ``screen_name`` whose actions are those of the first two ``items``."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    screen = types.SimpleNamespace(screen_name=(screen_name, None), scope={"items": items})
+    running_bridge.renpy.get_screen = {screen_name: screen}.get
+    for focus, item in zip(focus_list[1:3], items):
+        focus.screen_name = screen_name
+        focus.screen = screen
+        focus.widget.clicked = item.action
+    return screen
+
+
+def test_a_game_screen_with_its_own_items_is_not_a_menu(running_bridge):
+    """``textbutton item.caption action item.action`` over a game's inventory: no engine menu is up."""
+    items = [types.SimpleNamespace(caption=caption, action=object())
+             for caption in ("Alpha choice", "Beta choice", "Potion")]
+    _items_screen(running_bridge, "inventory", items)
+    client = running_bridge.client
+
+    assert client.list_menu_choices() == []
+    elements = client.list_ui_elements()
+    assert "Potion" not in [element.get("text") for element in elements]
+    assert not [element for element in elements if "/item/" in str(element.get("control_id"))]
+    pairs, _truncated = running_bridge.globs["_renforge_control_focus_pairs"]()
+    assert [record.get("menu_index") for _focus, record in pairs if record.get("screen") == "inventory"] == [None, None]
+    # The buttons stay ordinary controls that list_choices still reports.
+    assert [choice["text"] for choice in client.list_choices()][:2] == ["Alpha choice", "Beta choice"]
+
+
+@pytest.mark.parametrize("screen_name", ["choice", "story_menu", "nvl_choice"])
+def test_an_engine_menu_is_listed_whatever_its_screen_is_called(running_bridge, screen_name):
+    """renpy.display_menu's MenuEntry items count on ``choice``, a ``menu`` ``screen=`` and nvl_menu's screen."""
+    items = [_menu_entry("Alpha choice", object()), _menu_entry("Beta choice", object())]
+    _items_screen(running_bridge, screen_name, items)
+
+    assert running_bridge.client.list_menu_choices() == [
+        {"index": 0, "text": "Alpha choice", "screen": screen_name},
+        {"index": 1, "text": "Beta choice", "screen": screen_name},
+    ]
+
+
+def test_an_engine_without_menu_entry_reads_captioned_items_as_before(running_bridge, monkeypatch):
+    """No MenuEntry class to tell them apart: any item with a caption and an action is an entry."""
+    monkeypatch.delattr(running_bridge.renpy.exports, "MenuEntry")
+    items = [types.SimpleNamespace(caption=caption, action=object()) for caption in ("Alpha choice", "Beta choice")]
+    _items_screen(running_bridge, "story_menu", items)
+
+    assert [choice["text"] for choice in running_bridge.client.list_menu_choices()] == ["Alpha choice", "Beta choice"]
+
+
+def test_a_menu_button_whose_action_is_nested_in_a_list_is_its_entry(running_bridge):
+    """Ren'Py runs nested action lists, so ``action [[item.action]]`` selects the item."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    menu_items = [
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    for focus in focus_list[1:3]:
+        focus.screen_name = "story_menu"
+        focus.screen = menu
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = [[object(), menu_items[1].action]]
+
+    assert running_bridge.client.list_menu_choices() == [
+        {"index": 0, "text": "Alpha choice", "screen": "story_menu"},
+        {"index": 1, "text": "Beta choice", "screen": "story_menu"},
+    ]
+
+
+def test_a_menu_entry_with_no_focus_rectangle_is_listed_but_never_clicked(running_bridge):
+    """A clipped entry: list_ui_elements names it; the pointer tools refuse it by name."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    focus_list[1].screen_name = "story_menu"
+    focus_list[2].screen_name = "story_menu"
+    menu_items = [
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
+        # Clipped by its viewport: Ren'Py has no focus rectangle for it.
+        _menu_entry("Gamma choice", object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    focus_list[1].screen = menu
+    focus_list[2].screen = menu
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = menu_items[1].action
+    client = running_bridge.client
+
+    clipped = [item for item in client.list_ui_elements() if item.get("text") == "Gamma choice"]
+    assert len(clipped) == 1 and clipped[0]["semantic"] is True and clipped[0]["bounds"] is None
+    assert [choice["text"] for choice in client.list_menu_choices()] == ["Alpha choice", "Beta choice"]
+    assert "Gamma choice" not in [choice["text"] for choice in client.list_choices()]
+    assert client.request("select_choice", {"text": "Gamma choice", "index": None}) == {
+        "ok": False, "error": "no choice matching 'Gamma choice'/None"}
+    for command in ("click_element", "hover_element"):
+        reply = client.request(command, {"id": clipped[0]["control_id"]})
+        assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+    assert running_bridge.renpy._clicks == []
 
 
 def test_select_choice_by_text_clicks_focus_center(running_bridge):
@@ -2218,7 +2052,6 @@ def test_editor_coordinator_collect_returns_result_already_applied_by_periodic(
         globs["_renforge_editor_stop_coordinator"]()
 
 
-
 def test_dispatch_mouse_click_delivers_up_after_down_is_ignored(running_bridge):
     globs = running_bridge.globs
     renpy = running_bridge.renpy
@@ -2485,41 +2318,68 @@ def test_list_ui_elements_reports_bounds_and_semantic_fields(running_bridge):
     assert len(info["frame_id"]) == 64
 
 
-def test_list_ui_elements_uses_named_textbutton_widget_id(running_bridge):
+def test_list_ui_elements_uses_owning_screen_for_named_textbutton_widget_id(running_bridge):
     renpy = running_bridge.renpy
     named_text = _FakeWidget("Tools On")
     button = _FakeWidget("Tools On")
     button.child = named_text
     focus = _FakeFocus("Tools On", 10, 10, 100, 30, widget=button)
-    focus.screen_name = "_renforge_editor_overlay"
-    original_focus_list = list(renpy.display.focus.focus_list)
-    original_get_screen = getattr(renpy, "get_screen", None)
+    focus.screen = types.SimpleNamespace(screen_name=("tools", None),
+        layer="custom_layer", widgets={"rf_tools": named_text})
     renpy.display.focus.focus_list[:] = [focus]
-    renpy.get_screen = lambda name: (
-        types.SimpleNamespace(widgets={"rf_tools": named_text})
-        if name == "_renforge_editor_overlay"
-        else None
-    )
 
-    try:
-        elements = running_bridge.client.list_ui_elements(
-            screen="_renforge_editor_overlay"
-        )
-        assert elements[0]["id"] == "rf_tools"
-        _focus, element, error = running_bridge.globs[
-            "_renforge_resolve_ui_element"
-        ](
-            {"id": "rf_tools", "screen": "_renforge_editor_overlay"},
-            "click_element",
-        )
-        assert error is None
-        assert element["id"] == "rf_tools"
-    finally:
-        renpy.display.focus.focus_list[:] = original_focus_list
-        if original_get_screen is None:
-            delattr(renpy, "get_screen")
-        else:
-            renpy.get_screen = original_get_screen
+    def default_layer_lookup(name):
+        raise AssertionError("named IDs must come from the owning screen instance")
+
+    renpy.get_screen = default_layer_lookup
+    elements = running_bridge.client.list_ui_elements(screen="tools")
+    # list_ui_elements keeps the bare widget name as id; control_id is observe's id.
+    assert elements[0]["id"] == "rf_tools"
+    assert elements[0]["control_id"] == "tools/rf_tools"
+    _focus, element, error = running_bridge.globs["_renforge_resolve_ui_element"](
+        {"id": "tools/rf_tools", "screen": "tools"}, "click_element")
+    assert error is None
+    assert element["id"] == "rf_tools"
+
+
+def test_a_published_id_wins_over_another_control_named_the_same(running_bridge):
+    """Two screens name a widget ``ok``: ``id="ok"`` is the first, ``ok#2`` the second."""
+    renpy = running_bridge.renpy
+    focuses = []
+    for screen_name, y in (("first", 10), ("second", 60)):
+        named = _FakeWidget("OK")
+        button = _FakeWidget("OK")
+        button.child = named
+        focus = _FakeFocus("OK", 10, y, 100, 30, widget=button)
+        focus.screen = types.SimpleNamespace(screen_name=(screen_name, None), widgets={"ok": named})
+        focuses.append(focus)
+    renpy.display.focus.focus_list[:] = focuses
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+
+    elements = running_bridge.client.list_ui_elements()
+    assert [(element["id"], element["widget_id"]) for element in elements] == [("ok", "ok"), ("ok#2", "ok")]
+    for wanted, screen in (("ok", "first"), ("ok#2", "second")):
+        _focus, element, error = resolve({"id": wanted}, "click_element")
+        assert error is None and element["screen"] == screen
+    # A canonical control id still resolves when no published id matches.
+    _focus, element, error = resolve({"id": "second/ok"}, "click_element")
+    assert error is None and element["id"] == "ok#2"
+
+
+def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge):
+    """Widget ``door`` has control id ``hub/door``; another widget named ``hub/door`` does not take it."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(object(), door), (object(), named)]
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    _focus, element, error = resolve({"id": "hub/hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    # Published ids are unique; with "hub/door" published elsewhere, the control id is the alias.
+    named["id"] = "hub.door"
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is door, error
 
 
 def test_hit_test_reports_topmost_focusable(running_bridge):
@@ -2529,7 +2389,123 @@ def test_hit_test_reports_topmost_focusable(running_bridge):
     hit = running_bridge.client.hit_test(center["x"], center["y"])
     assert hit["ok"] is True
     assert hit["topmost"]["id"] == target["id"]
+    # Without a render the topmost rectangle stands in, and nothing is under it.
+    assert hit["underneath"] == []
     assert hit["coordinate_space"] == "logical"
+
+
+def _screen(name, modal=False, zorder=0):
+    return types.SimpleNamespace(screen_name=name, modal=modal, zorder=zorder)
+
+
+def test_without_a_render_coverage_trusts_the_engine_focus_list(running_bridge):
+    """Overlap alone proves nothing; only the engine hit test decides coverage."""
+    renpy = running_bridge.renpy
+    lower = _FakeFocus("OK", 10, 10, 40, 20)
+    lower.screen_name = "play"
+    upper = _FakeFocus("Later", 0, 0, 100, 100)
+    upper.screen_name = "play"
+    original = list(renpy.display.focus.focus_list)
+    renpy.display.focus.focus_list[:] = [lower, upper]
+    try:
+        elements = running_bridge.client.list_ui_elements()
+    finally:
+        renpy.display.focus.focus_list[:] = original
+    assert [element["covered"] for element in elements] == [False, False]
+    assert all(element["clickable"] for element in elements)
+    assert not any("click_point" in element for element in elements)
+
+
+def test_render_hit_marks_only_the_displayable_a_click_would_reach(running_bridge):
+    renpy = running_bridge.renpy
+    modal = _screen("popup_message", modal=True, zorder=100)
+    board = _screen("minigame", modal=False, zorder=0)
+    button = _FakeWidget("OK")
+    drag = _FakeWidget("")
+    button_focus = _FakeFocus("OK", 860, 540, 200, 80, widget=button)
+    button_focus.screen = modal
+    drag_focus = _FakeFocus("", 0, 0, 1920, 1080, widget=drag)
+    drag_focus.screen = board
+    modal_sentinel = object()
+
+    def focus_at_point(x, y, screen):
+        if 860 <= x < 1060 and 540 <= y < 620:
+            return (button, None, modal)
+        return modal_sentinel
+
+    renpy.display.render = types.SimpleNamespace(
+        screen_render=types.SimpleNamespace(focus_at_point=focus_at_point),
+        Modal=modal_sentinel,
+    )
+    original = list(renpy.display.focus.focus_list)
+    renpy.display.focus.focus_list[:] = [button_focus, drag_focus]
+    try:
+        elements = running_bridge.client.list_ui_elements()
+        hit = running_bridge.client.hit_test(960, 580)
+    finally:
+        renpy.display.focus.focus_list[:] = original
+        del renpy.display.render
+    by_screen = {element["screen"]: element for element in elements}
+    assert by_screen["popup_message"]["covered"] is False
+    assert by_screen["minigame"]["covered"] is True
+    assert hit["topmost"]["screen"] == "popup_message"
+
+
+def test_pointer_click_pushes_the_focused_screen(running_bridge):
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    pygame = globs["pygame"]
+    screen = _screen("popup_message", modal=True, zorder=100)
+    stack = [None]
+    seen = []
+
+    def push(current):
+        stack.append(current)
+
+    def pop():
+        stack.pop()
+
+    def current_screen():
+        return stack[-1]
+
+    class Button:
+        def event(self, event, x, y, st):
+            if event.type == pygame.MOUSEBUTTONUP:
+                current = renpy.current_screen()
+                seen.append(None if current is None else current.screen_name)
+            return None
+
+    button = Button()
+    focus = _FakeFocus("OK", 10, 10, 40, 20, widget=button)
+    focus.screen = screen
+    focus_module = renpy.display.focus
+    original = list(focus_module.focus_list)
+    original_handler = getattr(focus_module, "mouse_handler", None)
+    original_focused = getattr(focus_module, "get_focused", None)
+    focus_module.focus_list[:] = [focus]
+    focus_module.mouse_handler = lambda event, x, y, default: None
+    focus_module.get_focused = lambda: button
+    renpy.display.screen = types.SimpleNamespace(
+        push_current_screen=push,
+        pop_current_screen=pop,
+    )
+    renpy.current_screen = current_screen
+    try:
+        assert globs["_renforge_dispatch_mouse_click"](20, 20) is True
+    finally:
+        focus_module.focus_list[:] = original
+        if original_handler is None:
+            delattr(focus_module, "mouse_handler")
+        else:
+            focus_module.mouse_handler = original_handler
+        if original_focused is None:
+            delattr(focus_module, "get_focused")
+        else:
+            focus_module.get_focused = original_focused
+        del renpy.display.screen
+        del renpy.current_screen
+    assert seen == ["popup_message"]
+    assert stack == [None]
 
 
 def test_hover_element_moves_without_clicking(running_bridge):
@@ -2682,14 +2658,21 @@ def test_get_ui_element_bounds_non_imagebutton_reports_unavailable(running_bridg
     assert "ImageButton" in reply["painted_bounds_reason"]
 
 
-def test_get_ui_element_bounds_imagebutton_reports_painted_bounds(running_bridge):
+def test_get_ui_element_bounds_imagebutton_reports_painted_bounds(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    widget = renpy.display.focus.focus_list[-1].widget
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600,
+        children=[(_completed_render(100, 30, [widget]), 200, 100, True, True)]))
     element = running_bridge.client.list_ui_elements()[-1]
+    calls = _count_inventories(running_bridge, monkeypatch)
     reply = running_bridge.client.get_ui_element_bounds(id=element["id"])
     assert reply["ok"] is True
+    assert len(calls) == 1
     assert reply["focus_bounds"] == {"x": 200, "y": 100, "width": 100, "height": 30}
     assert reply["painted_bounds"] == {"x": 204, "y": 106, "width": 80, "height": 14}
     assert reply["painted_bounds_available"] is True
-    assert reply["painted_bounds_source"] == "rendered-alpha"
+    assert reply["painted_bounds_source"] == "completed-render-alpha"
     assert reply["state"] == "idle"
 
 
@@ -4570,6 +4553,144 @@ def test_bridge_rpy_windows_read_write_adapter_and_version_enforcement(tmp_path:
     assert len(calls["close_handle"]) == 1
 
 
+def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridge):
+    import sys
+
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
+    globs = running_bridge.globs
+    bridge = sys.modules['_renforge_runtime'].bridge
+    renpy = running_bridge.renpy
+    clock = [100.0]
+    globs['_rfb_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
+    request = types.SimpleNamespace(event=threading.Event(), error=None)
+    bridge.current_request = request
+    renpy.display.focus.focus_list = []
+    renpy.display.focus.get_focused = lambda: None
+    clicks = []
+    renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
+    renpy.test.testmouse.click_mouse = lambda button, x, y: clicks.append((button, x, y))
+    assert globs['_renforge_click_pointer'](44, 55) == 'renpy-test'
+    bridge.current_request = None
+    assert renpy.test.testmouse.mouse_pos == (44, 55)
+    assert clicks == []
+    assert not request.event.is_set()
+    clock[0] = 100.11
+    globs['_renforge_pointer_tick']()
+    assert clicks == [(1, 44, 55)]
+    assert not request.event.is_set()
+    clock[0] = 100.22
+    globs['_renforge_pointer_tick']()
+    assert request.event.is_set()
+    assert request.error is None
+    assert renpy.test.testmouse.mouse_pos is None
+    assert bridge.pointer_click is None
+
+
+@pytest.mark.parametrize('reason', ['cancel', 'expiry', 'interaction'])
+def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(running_bridge, reason):
+    import sys
+
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
+    globs = running_bridge.globs
+    bridge = sys.modules['_renforge_runtime'].bridge
+    renpy = running_bridge.renpy
+    clock = [100.0]
+    globs['_rfb_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
+    request = types.SimpleNamespace(event=threading.Event(), error=None)
+    bridge.current_request = request
+    renpy.display.focus.focus_list = []
+    renpy.display.focus.get_focused = lambda: None
+    clicks = []
+    renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
+    renpy.test.testmouse.click_mouse = lambda *args: clicks.append(args)
+    globs['_renforge_click_pointer'](44, 55)
+    bridge.current_request = None
+    if reason == 'expiry':
+        clock[0] = 101.0
+    elif reason == 'interaction':
+        bridge.observe_generation += 1
+        clock[0] = 100.11
+    globs['_renforge_pointer_tick'](cancel=reason == 'cancel')
+    assert clicks == []
+    assert request.event.is_set()
+    assert request.error
+    assert renpy.test.testmouse.mouse_pos is None
+    assert bridge.pointer_click is None
+
+
+def test_completed_render_geometry_composes_clipping_rotation_and_repeated_placements(running_bridge):
+    renpy = running_bridge.renpy
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    shared = object()
+    widget = _completed_render(80, 40, [shared])
+    zoom = types.SimpleNamespace(transform=lambda x, y: (x*.5, y*.5))
+    scaled = _completed_render(200, 100, children=[(widget, 40, 60, True, True)], reverse=zoom)
+    viewport = _completed_render(100, 50, children=[(widget, 70, -10, True, True)], xclipping=True, yclipping=True)
+    rotated_widget = object()
+    rotated = _completed_render(100, 100, children=[(_completed_render(40, 20, [rotated_widget]), 0, 0, True, True)],
+        reverse=types.SimpleNamespace(transform=lambda x, y: (-y, x)))
+    root = _completed_render(800, 600, children=[(scaled, 100, 80, True, True),
+        (viewport, 300, 200, True, True), (rotated, 500, 300, True, True)])
+    renpy.display.render = types.SimpleNamespace(screen_render=root)
+    geometry = running_bridge.globs['_renforge_render_geometry']()
+    occurrences = geometry['occurrences'][id(shared)]
+    assert [item['bounds'] for item in occurrences] == [
+        {'x': 140, 'y': 140, 'width': 40, 'height': 20},
+        {'x': 370, 'y': 200, 'width': 30, 'height': 30}]
+    assert occurrences[0]['render_path'] != occurrences[1]['render_path']
+    assert geometry['occurrences'][id(rotated_widget)][0]['bounds'] == {'x': 480, 'y': 300, 'width': 20, 'height': 40}
+    assert not geometry['truncated']
+    assert running_bridge.globs['_renforge_render_geometry'](max_nodes=1)['truncated']
+
+
+@pytest.mark.parametrize('path,modal,blocked', [
+    ((0, 1), 'full', True),      # drawn before a full modal screen
+    ((2, 0), 'full', False),     # drawn after it, on a higher layer
+    ((1, 0, 3), 'full', False),  # inside the modal screen itself
+    ((0, 1), 'window', True),    # under a window modal, inside its rectangle
+])
+def test_modal_blocking_follows_the_engines_draw_order(running_bridge, path, modal, blocked):
+    """As Render.take_focuses: a modal render hides what was drawn before it."""
+    class CustomRegion:
+        def event(self, ev, x, y, st):
+            raise AssertionError('inspection must not invoke custom input')
+
+    node = CustomRegion()
+    screen = types.SimpleNamespace(layer='screens', zorder=0)
+    bounds = {'x': 10, 'y': 20, 'width': 40, 'height': 50}
+    inventory = {'nodes': [(node, 'screens', 'region', screen, ())],
+        'geometry': {'available': True,
+                     'modals': [((1,), modal, {'x': 0, 'y': 0, 'width': 100, 'height': 100})],
+                     'occurrences': {id(node): [{'bounds': bounds, 'visible': True,
+                                                 'bounds_reason': None, 'render_path': list(path)}]}}}
+    candidate_focus = types.SimpleNamespace(widget=node, screen=screen)
+    record = {'layer': 'screens', 'semantic': True, 'enabled': True}
+    running_bridge.globs['_renforge_mark_coverage']([(candidate_focus, record)], inventory)
+    assert record['covered'] is blocked
+    assert record['clickable'] is not blocked
+    candidates, unclassified = running_bridge.globs['_renforge_input_candidates'](inventory, [])
+    assert candidates[0]['modal_blocked'] is blocked
+    assert unclassified is not blocked
+
+
+def test_a_canvas_that_blits_nothing_is_not_visible(running_bridge):
+    renpy = running_bridge.renpy
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    empty, drawn = object(), object()
+    root = _completed_render(800, 600, children=[
+        (_completed_render(800, 600, [empty], mesh=False), 0, 0, True, True),
+        (_completed_render(800, 600, [drawn], children=[(_completed_render(40, 40), 100, 100, True, True)]),
+         0, 0, True, True)])
+    renpy.display.render = types.SimpleNamespace(screen_render=root)
+    geometry = running_bridge.globs['_renforge_render_geometry']()
+    [hidden] = geometry['occurrences'][id(empty)]
+    assert hidden['visible'] is False and hidden['bounds_reason'] == 'renders nothing'
+    [shown] = geometry['occurrences'][id(drawn)]
+    assert shown['visible'] is True
+
+
 def test_scene_overflow_compares_text_size_to_int_maximum(running_bridge):
     overflow = running_bridge.globs["_renforge_scene_overflow"](
         _FakeTextDisplayable(300, 40, xmaximum=200)
@@ -5026,6 +5147,237 @@ def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_brid
     assert len(caught) == 1
 
 
+# --- control discovery: roles, readout and focus masks -------------------------
+
+
+def test_a_dynamic_image_reads_as_the_image_it_resolved_to(running_bridge):
+    """An imagebutton idle of "[player_skin]_avatar_idle"."""
+    filename = running_bridge.globs["_renforge_displayable_filename"]
+
+    class ImageReference:
+        def __init__(self, name):
+            self.name = name
+
+    class DynamicImage:
+        def __init__(self, name, raw_target=None):
+            self.name, self.raw_target, self.target = name, raw_target, None
+
+    assert filename(DynamicImage("[player_skin]_avatar_idle", ImageReference(("mc_dark", "avatar_idle")))) == "mc_dark avatar_idle"
+    # Not resolved yet: the template is all there is.
+    assert filename(DynamicImage("[player_skin]_avatar_idle")) == "[player_skin]_avatar_idle"
+
+
+def test_roles_come_from_the_engine_classes_before_names(running_bridge):
+    renpy = running_bridge.renpy
+
+    class Viewport:
+        pass
+
+    class Scroller(Viewport):
+        """A game's own subclass: its name says nothing about its role."""
+
+    renpy.display.viewport = types.SimpleNamespace(Viewport=Viewport)
+    role = running_bridge.globs["_renforge_control_role"]
+    assert role(None, Scroller()) == "viewport"
+    assert role(None, type("SoundBar", (), {})()) == "bar"  # not the engine's: named fallback
+
+
+def test_readout_follows_image_references_to_shown_text(running_bridge):
+    """'show text "..."' is an ImageReference whose target is the Text."""
+    renpy = running_bridge.renpy
+
+    class Text:
+        def __init__(self, text):
+            self.text = text
+
+        def render(self, *args):
+            return None
+
+    class ImageReference:
+        def __init__(self, target):
+            self.target = target
+
+    shown = Text("Do you want to name your character Kai?")
+    reference = ImageReference(shown)
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True,
+        scene_lists=types.SimpleNamespace(layers={"master": [types.SimpleNamespace(displayable=reference)]})))
+    nodes = running_bridge.globs["_renforge_scene_inventory"]()["nodes"]
+    assert any(node is shown for node, *_rest in nodes)
+
+
+def test_control_facts_carry_the_buttons_tooltip(running_bridge):
+    """Image-only buttons are often described only by Ren'Py's ``tooltip`` property."""
+    facts = running_bridge.globs["_renforge_control_facts"]
+
+    class Button:
+        def __init__(self, tip):
+            self._tooltip = tip
+
+        def _get_tooltip(self):
+            return self._tooltip
+
+    assert facts(Button("{b}Attack{/b} a single enemy."))["tooltip"] == "Attack a single enemy."
+    assert facts(Button(("not", "text")))["tooltip"] is None
+    assert facts(object())["tooltip"] is None
+
+
+def test_a_bar_that_is_not_adjustable_only_shows_a_value(running_bridge):
+    """``bar value hp range max_hp`` leaves the adjustment unadjustable, as Ren'Py's focus does."""
+    apply_facts = running_bridge.globs["_renforge_control_apply_facts"]
+
+    def bar(adjustable, changed=None):
+        adjustment = types.SimpleNamespace(value=40, range=100, step=1, page=10, adjustable=adjustable,
+                                           changed=changed, change=lambda value: None)
+        return types.SimpleNamespace(adjustment=adjustment, value=None)
+
+    health = apply_facts({"role": "bar"}, bar(None))
+    assert health["operations"] == [] and "scroll" not in health
+    scrollbar = apply_facts({"role": "bar"}, bar(True))
+    assert scrollbar["operations"] == ["value"] and scrollbar["scroll"] is True
+    slider = apply_facts({"role": "bar"}, bar(True, changed=lambda value: None))
+    assert slider["operations"] == ["value"] and "scroll" not in slider
+
+
+def test_input_prompt_is_the_text_as_drawn(running_bridge):
+    """A prompt asks "(Leave blank for [hero_nick])"; the player sees the name."""
+    renpy = running_bridge.renpy
+    renpy.substitute = lambda value: value.replace("[hero_nick]", "Sam")
+    prompt = running_bridge.globs["_renforge_input_prompt"]
+    node = types.SimpleNamespace(scope={"prompt": "{i}Nickname?{/i} (Leave blank for [hero_nick])"})
+    assert prompt(node, None) == "Nickname? (Leave blank for Sam)"
+
+
+def test_focus_masked_buttons_report_the_region_a_click_reaches(running_bridge, monkeypatch):
+    """A suspect board: full-screen buttons whose focus_mask is one photo."""
+    globs = running_bridge.globs
+    photo = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask="portrait mask.webp"))
+    plain = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None))
+
+    calls = []
+
+    def hit(x, y):
+        calls.append((x, y))
+        if 1200 <= x < 1500 and 100 <= y < 500:
+            return ("displayable", photo)
+        return "none"
+
+    monkeypatch.setitem(globs, "_renforge_render_hit", hit)
+    monkeypatch.setitem(globs, "_renforge_engine_focus_ids", lambda: set())
+    screen = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+    masked = {"enabled": True, "bounds": dict(screen)}
+    unmasked = {"enabled": True, "bounds": dict(screen)}
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=photo), masked),
+                                      (types.SimpleNamespace(widget=plain), unmasked)])
+    assert masked["clickable"] is True and masked["covered"] is False
+    point = masked["click_point"]
+    assert 1200 <= point["x"] < 1500 and 100 <= point["y"] < 500
+    bounds = masked["bounds"]
+    # Encloses the photo, within one grid step.
+    assert 1170 <= bounds["x"] <= 1200 and 70 <= bounds["y"] <= 100
+    assert 1500 <= bounds["x"] + bounds["width"] <= 1530 and 500 <= bounds["y"] + bounds["height"] <= 530
+    # Without a mask, the probes' verdict stands.
+    assert unmasked["clickable"] is False and unmasked["bounds"] == screen
+    # Observing the same interaction again reuses the scan.
+    scanned = len(calls)
+    again = {"enabled": True, "bounds": dict(screen)}
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=photo), again)])
+    assert again["click_point"] == point and len(calls) - scanned == 9
+
+
+def test_a_new_frame_scans_focus_masks_again(running_bridge, monkeypatch):
+    """A mask that changes shape within one interaction: the old frame's point is not reused."""
+    globs = running_bridge.globs
+    renpy = running_bridge.renpy
+    photo = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask="portrait mask.webp"))
+    region = {"x": (1200, 1500)}
+
+    def hit(x, y):
+        if region["x"][0] <= x < region["x"][1] and 100 <= y < 500:
+            return ("displayable", photo)
+        return "none"
+
+    monkeypatch.setitem(globs, "_renforge_render_hit", hit)
+    monkeypatch.setitem(globs, "_renforge_engine_focus_ids", lambda: set())
+    monkeypatch.setattr(renpy.display, "render", types.SimpleNamespace(screen_render=object()), raising=False)
+    screen = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+
+    def scan():
+        element = {"enabled": True, "bounds": dict(screen)}
+        globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=photo), element)])
+        return element
+
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    region["x"] = (600, 900)  # no fixed probe lands here
+    # The same frame still reuses its scan.
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    renpy.display.render.screen_render = object()
+    moved = scan()
+    assert moved["clickable"] is True and 600 <= moved["click_point"]["x"] < 900
+
+
+def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, monkeypatch):
+    """`call screen` (modal) of full-screen masked imagebuttons.
+
+    Points the mask leaves open fall to the modal screen itself, which is not
+    a screen above the button.
+    """
+    globs = running_bridge.globs
+    art = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=True))
+
+    def hit(x, y):
+        if 300 <= x < 900 and 600 <= y < 900:
+            return ("displayable", art)
+        return "modal"
+
+    monkeypatch.setitem(globs, "_renforge_render_hit", hit)
+    monkeypatch.setitem(globs, "_renforge_engine_focus_ids", lambda: set())
+    screen = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+    own_modal = {"enabled": True, "bounds": dict(screen)}
+    blocked = {"enabled": True, "bounds": dict(screen)}
+    inventory = {"geometry": {"available": True, "occurrences": {}, "modals": ()}}
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=art), own_modal)], inventory)
+    assert own_modal["clickable"] is True and own_modal["covered"] is False
+    assert 300 <= own_modal["click_point"]["x"] < 900
+    # A modal screen above the button still covers it.
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: True)
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=object()), blocked)], inventory)
+    assert blocked["covered"] is True and blocked["clickable"] is False
+
+
+def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypatch):
+    """Menu buttons hold a hover card whose text is at alpha 0."""
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+
+    class Transform:
+        def __init__(self, child, alpha=1.0, zoom=1.0):
+            self.child, self.alpha, self.zoom = child, alpha, zoom
+
+        def visit(self):
+            return [self.child]
+
+    class Text:
+        def __init__(self, text):
+            self.text = [text]
+
+    class Fixed:
+        def __init__(self, *children):
+            self.children = list(children)
+
+        def visit(self):
+            return self.children
+
+    monkeypatch.setattr(renpy.display, "transform", types.SimpleNamespace(Transform=Transform), raising=False)
+    monkeypatch.setitem(globs, "_renforge_control_text_string", lambda node: node.text[0])
+    button = Fixed(Transform(Text("Start")), Transform(Fixed(Text("New Content!"), Text("Start")), alpha=0.0))
+    assert globs["_renforge_child_text"](button) == "Start"
+
+
+# --- load_slot and engine control flow, continued ------------------------------
+
+
 def test_a_deferred_load_reports_load_completed_once(running_bridge, monkeypatch):
     """From Ren'Py 8.2 the load runs later, from the engine's invoke queue.
 
@@ -5140,10 +5492,9 @@ def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge,
 
 def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path, monkeypatch):
     """8.0 has the single config.label_callback; the bridge chains the game's own."""
-    import sys
+    import bridge_harness
 
-    module = sys.modules[__name__]
-    original = module._fake_renpy
+    original = bridge_harness._fake_renpy
     made = {}
     game_labels = []
 
@@ -5154,7 +5505,7 @@ def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path,
         made["renpy"] = renpy
         return renpy
 
-    monkeypatch.setattr(module, "_fake_renpy", renpy_8_0)
+    monkeypatch.setattr(bridge_harness, "_fake_renpy", renpy_8_0)
     _project_root, bridge, stderr = _exec_bridge_with_env(
         tmp_path, monkeypatch, env={"RENFORGE_BRIDGE_TOKEN": "b" * 64, "RENFORGE_BRIDGE_SESSION_ID": "a" * 32})
     try:
@@ -5179,7 +5530,6 @@ def test_dialogue_is_recorded_when_the_say_callback_carries_no_text(running_brid
     # 8.3+ pass the text itself, which wins.
     on_say("begin", interact=True, type="say", what="A newer engine's line.")
     assert bridge.last_say == "A newer engine's line."
-
 
 
 def _say_statement(running_bridge, monkeypatch, *, who, raw, recorded):
