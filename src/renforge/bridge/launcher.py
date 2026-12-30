@@ -1038,6 +1038,10 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
     return summary, _game_text(_game_error_line(short), _GAME_LINE_CHARS)
 
 
+# Ends a phrase below: a word straight after it, or a path or file name, makes it
+# a game's own message ("Couldn't open display settings file", "Failed to open
+# audio/theme.ogg"). SDL, ALSA and Ren'Py end there or go on after ":" or " - ".
+_PHRASE_END: Final = r"\b(?!(?:[ \t]+|[./\\-])[a-z])"
 # What SDL and Ren'Py say when no window can be opened. Ren'Py logs it to
 # log.txt and may keep running, with a traceback.txt that names no display
 # ("Unknown renderer" is not one: Ren'Py logs it and tries the next renderer).
@@ -1046,23 +1050,21 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
 # log.txt shows with an unreachable DISPLAY.
 # SDL says "<driver> not available" when SDL_VIDEODRIVER pins a driver that
 # cannot start, and Ren'Py logs that too.
-# "open display" must end the phrase: a game's own log line such as
-# "Couldn't open display settings file" is not a display failure.
 _DISPLAY_FAILURE: Final = re.compile(
     r"no available video device|(?:x11|wayland|kmsdrm) not available"
-    r"|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display")
+    r"|(?:open (?:x11 )?display|could not initialize display|connect to (?:the )?wayland display)" + _PHRASE_END)
 # What a game that exits for that reason prints, matched as phrases: a
 # traceback through renpy/display/ names those words in its frames whatever
 # the game's own error was. Ren'Py raises "Could not set video mode." once
 # every renderer has failed (renpy/display/core.py).
-_DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + (
-    r"|could not set video mode|connect to (?:the )?wayland display"))
+_DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + r"|could not set video mode" + _PHRASE_END)
 # What SDL or ALSA says when audio cannot start, matched as phrases: a game
 # prints "Selected audio device: ..." when audio works, then may exit for an
 # unrelated reason.
 _AUDIO_EXIT: Final = re.compile(
-    r"(?:no available|couldn't open|could not open|unable to open) audio device|audio device failed to open"
-    r"|audio target \S+ not available|(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio")
+    r"audio device failed to open|audio target \S+ not available"
+    r"|(?:no available audio device|(?:couldn't|could not|(?:failed|unable) to) (?:init|initialize|open) (?:the )?audio"
+    r"(?: (?:device|subsystem|system|driver))?)" + _PHRASE_END)
 
 
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:

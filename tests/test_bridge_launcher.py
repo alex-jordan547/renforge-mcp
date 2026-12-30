@@ -2826,6 +2826,10 @@ def test_a_game_that_exits_after_writing_its_error_report_is_a_startup_error(mon
     (b"Exception: Could not set video mode.\n", "DISPLAY_START_FAILED"),
     # Not a display failure: a game's own message naming a displayable.
     (b"Exception: could not open displayable 'eileen happy'\n", "GAME_STARTUP_ERROR"),
+    # Nor its own messages about its display settings.
+    (b"Exception: Could not initialize display settings\n", "GAME_STARTUP_ERROR"),
+    (b"Exception: Could not set video mode preference\n", "GAME_STARTUP_ERROR"),
+    (b"Exception: Couldn't open display.json\n", "GAME_STARTUP_ERROR"),
 ])
 def test_an_exit_keeps_the_display_code_only_on_a_display_message(
     monkeypatch, tmp_path: Path, stderr: bytes, code: str
@@ -2892,10 +2896,13 @@ def test_a_parse_error_is_found_after_the_ping_even_beside_a_fresh_traceback(mon
     ("Unknown renderer: gles2\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
     # A game's own log line about its display settings is not a display that failed to open.
     ("Couldn't open display settings file\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
+    ("Could not initialize display settings\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
     ("renpy.pygame.error.error: Couldn't open X11 display\n", "DISPLAY_START_FAILED", "could not open its display"),
+    ("Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED", "could not open its display"),
     # SDL's wording when SDL_VIDEODRIVER pins a driver that cannot start.
     ("pygame.error: x11 not available\n", "DISPLAY_START_FAILED", "could not open its display"),
-], ids=["no-video-device", "unknown-renderer", "display-settings-message", "x11-display", "pinned-driver"])
+], ids=["no-video-device", "unknown-renderer", "display-settings-message", "initialize-display-settings-message",
+        "x11-display", "wayland-display", "pinned-driver"])
 def test_a_display_that_never_opened_is_told_apart_from_the_games_error(
     monkeypatch, tmp_path: Path, log: str, code: str, message: str
 ) -> None:
@@ -3160,16 +3167,36 @@ def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, t
     assert len(pings) == 3
 
 
+@pytest.mark.parametrize("stderr", [
+    b"ALSA: Couldn't open audio device: error\n",
+    b"pygame.error: No available audio device\n",
+    b"pygame.error: Audio target 'x' not available\n",
+    b"Failed to initialize audio device\n",
+    b"Failed to open audio device: busy\n",
+    b"Could not initialize audio - ALSA: no such device\n",
+    b"Unable to initialize the audio subsystem.\n",
+])
 def test_an_exit_without_a_report_whose_output_names_an_audio_failure_is_an_audio_error(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, stderr: bytes
 ) -> None:
     """Without a report, output with SDL's or ALSA's own audio failure message is an audio failure."""
-    error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(
-        stderr=b"ALSA: Couldn't open audio device: error\n"))
+    error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(stderr=stderr))
     assert error.code == "AUDIO_INITIALIZATION_FAILED", error.to_dict()
     assert error.suggested_fix == "Relaunch with audio='dummy'."
     assert error.message == "Game exited (rc=1) before the bridge came up."
     assert error.details["returncode"] == 1
+
+
+@pytest.mark.parametrize("message", [
+    b"Failed to open audio settings file",
+    b"Could not open audio device settings",
+    b"Failed to open audio/theme.ogg",
+])
+def test_a_games_own_message_about_its_audio_files_is_not_an_audio_error(
+    monkeypatch, tmp_path: Path, message: bytes
+) -> None:
+    error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(stderr=message + b"\n"))
+    assert error.code == "RENPY_PROCESS_EXITED", error.to_dict()
 
 
 def test_an_exit_without_a_report_after_audio_started_is_not_an_audio_error(monkeypatch, tmp_path: Path) -> None:
