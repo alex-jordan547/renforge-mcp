@@ -292,6 +292,11 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "Start or attach a running game session with Live Editor enabled by default (pass editor=false for non-editor "
             "runtime launch). Launch starts the background startup flow, usually returning while startup is still in progress; "
             "poll `renforge_launch_status` and capture with `renforge_screenshot` before interaction. "
+            "A game that stops on Ren'Py's error or parse-error screen before the bridge publishes fails with GAME_STARTUP_ERROR, "
+            "whose `details.report` holds its traceback.txt or errors.txt (a display failure keeps "
+            "DISPLAY_START_FAILED, with the report attached). Every failure once the game has started, except the bridge's own "
+            "publication errors (BRIDGE_MANIFEST_PUBLICATION_FAILED and the like), carries `details.log_tail`, the end "
+            "of the game's log.txt. "
             "Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) "
             "to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's "
             "normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started "
@@ -369,7 +374,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "Restart into a specific label/file position and keep interacting in a fresh game session. If needed, this may "
             "download and cache the required SDK before restart. Isolation matches `renforge_launch` (opt in with "
             "`savedir=temporary`). With every isolation knob omitted or `auto`, a relaunch that replaces an isolated game this server (or its dashboard) owns stays isolated; it still gets a fresh session, so slots imported into the old one are not carried over. "
-            "Use for deterministic positioning before scripted checks."
+            "Startup failures are reported as for `renforge_launch` (GAME_STARTUP_ERROR, `details.log_tail`). Use for deterministic positioning before scripted checks."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -389,7 +394,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             "Restart at `start` and begin a new story progression. This may download and cache the required SDK before the "
             "fresh launch. Isolation matches `renforge_launch` (opt in with `savedir=temporary`). With every isolation knob omitted or `auto`, a relaunch that replaces an isolated game this server (or its dashboard) owns stays isolated; it still gets a fresh session, so slots imported into the old one are not carried over. "
-            "Prefer this for clean scenario entry rather than reusing unstable runtime state."
+            "Startup failures are reported as for `renforge_launch` (GAME_STARTUP_ERROR, `details.log_tail`). Prefer this for clean scenario entry rather than reusing unstable runtime state."
         ),
         annotations=_ann(
             readOnlyHint=False,

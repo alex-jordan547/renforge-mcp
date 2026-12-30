@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -1625,3 +1626,61 @@ label start:
         loaded = client.load_slot("menu-a")
         assert loaded["ok"] is True, loaded
         assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+
+
+# --- startup failures on any 8.x engine ---
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+@pytest.mark.parametrize("isolation", [{}, {"savedir": "temporary"}], ids=["player-saves", "isolated"])
+def test_live_a_startup_error_fails_fast_with_the_report(sdk, tmp_path: Path, isolation: dict) -> None:
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.launch_env import LaunchError
+    from renforge.project import RenpyProject
+
+    game = _minimal_game(tmp_path / "broken_game", """
+init python:
+    raise Exception("renforge startup canary")
+
+label start:
+    "Never shown."
+    return
+""")
+    started = time.monotonic()
+    with pytest.raises(LaunchError) as excinfo:
+        launch_with_bridge(sdk, RenpyProject(game), startup_timeout=120, editor=False, **isolation)
+    elapsed = time.monotonic() - started
+
+    details = excinfo.value.details
+    assert excinfo.value.code == "GAME_STARTUP_ERROR", excinfo.value.to_dict()
+    assert "renforge startup canary" in excinfo.value.message
+    assert details["file"] == "traceback.txt"
+    # Within seconds, not at the 120 s deadline (a first start also compiles the scripts).
+    assert elapsed < 30, elapsed
+    assert not list((game / "game").glob("zzrenforge_*"))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs an X11 DISPLAY variable to break")
+def test_live_a_display_that_cannot_open_keeps_its_own_code(sdk, tmp_path: Path) -> None:
+    """Ren'Py writes traceback.txt when the display fails too; that is not the game's error."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.launch_env import LaunchError
+    from renforge.project import RenpyProject
+
+    game = _minimal_game(tmp_path / "no_display_game", """
+label start:
+    "Never shown."
+    return
+""")
+    # X11 only, at a host that never resolves (.invalid, RFC 2606), so no
+    # local X server can answer it.
+    env = {"DISPLAY": "renforge-no-display.invalid:0", "WAYLAND_DISPLAY": "", "SDL_VIDEODRIVER": "x11"}
+    session = None
+    try:
+        with pytest.raises(LaunchError) as excinfo:
+            session = launch_with_bridge(sdk, RenpyProject(game), startup_timeout=60, editor=False,
+                                         display="external", extra_env=env)
+    finally:
+        if session is not None:
+            session.close(timeout=5.0)
+    assert excinfo.value.code == "DISPLAY_START_FAILED", excinfo.value.to_dict()

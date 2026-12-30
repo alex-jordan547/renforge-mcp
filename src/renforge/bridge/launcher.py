@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -20,7 +21,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Final, Iterator
 
 from .guard import guard_block, guard_rpy
 from ..launch_env import (
@@ -864,6 +865,268 @@ class _BoundedPipeReader:
             self._thread.join(timeout=timeout)
 
 
+_GAME_ERROR_FILES: Final = ("traceback.txt", "errors.txt")
+# How long the bridge may still come up after the game wrote an error report.
+_GAME_ERROR_GRACE_S: Final = 3.0
+# How much of the game's own text a launch error carries (a report, stdout,
+# stderr; the quoted error line and each log.txt line), how many log.txt
+# lines, and how much of each file is read.
+_GAME_TEXT_CHARS: Final = 4000
+_GAME_LINE_CHARS: Final = 300
+_LOG_TAIL_LINES: Final = 8
+_GAME_ERROR_READ_BYTES: Final = 256 * 1024
+_LOG_TAIL_READ_BYTES: Final = 64 * 1024
+
+# Terminal escape sequences, and control characters other than tab and newline.
+# A title (OSC) sequence counts only with its terminator, within its line, so
+# a stray "ESC ]" drops itself and not the text after it.
+_CONTROL_CHARACTERS: Final = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]{0,256}(?:\x07|\x1b\\)|.)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]",
+    re.DOTALL)
+
+FileStamp = tuple[int, int, int]
+
+
+def _game_text(text: str, limit: int, *, keep_end: bool = False) -> str:
+    """Text the game wrote, fit for a launch error: no control characters, at most ``limit`` characters.
+
+    A longer text keeps its start, or its end if ``keep_end``, and marks the cut with "...".
+    """
+    text = _CONTROL_CHARACTERS.sub("", text)
+    if len(text) <= limit:
+        return text
+    return "..." + text[3 - limit:] if keep_end else text[:limit - 3] + "..."
+
+
+def _stamp(stat_result: os.stat_result) -> FileStamp:
+    return (stat_result.st_mtime_ns, stat_result.st_size, stat_result.st_ino)
+
+
+def _file_stamps(project_root: Path) -> dict[str, FileStamp | None]:
+    """(mtime, size, inode) of each file Ren'Py reports startup in, or None when it is absent.
+
+    The entry itself is stamped (``lstat``): a link is never read either.
+    Stamps, not clocks: a file system stamps files with a coarse clock that
+    can lag ``time.time_ns()``, so a file written just after the launch can
+    look older than it. The inode tells an atomic rewrite apart.
+    """
+    stamps: dict[str, FileStamp | None] = {}
+    for name in (*_GAME_ERROR_FILES, "log.txt"):
+        try:
+            stamps[name] = _stamp((project_root / name).lstat())
+        except OSError:
+            stamps[name] = None
+    return stamps
+
+
+def _read_new(path: Path, before: FileStamp | None, *, max_bytes: int, from_end: bool = False) -> str | None:
+    """The text of a regular file Ren'Py wrote in the project root during this launch, or None.
+
+    None when the file is absent, a link or not a regular file, unreadable,
+    still the one stamped ``before`` the launch, or blank: Ren'Py writes a
+    report's byte-order mark first, so a report caught before its text is
+    not one yet. At most ``max_bytes`` are read, the last ones if ``from_end``.
+    """
+    from ..util import files as private_files
+
+    try:
+        fd, opened = private_files._open_regular_nofollow(path)
+    except OSError:
+        return None
+    try:
+        if _stamp(opened) == before:
+            return None
+        if from_end and opened.st_size > max_bytes:
+            os.lseek(fd, opened.st_size - max_bytes, os.SEEK_SET)
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0 and (chunk := os.read(fd, remaining)):
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8-sig", errors="replace")
+    return text if text.strip() else None
+
+
+def _new_game_error(
+    project_root: Path,
+    before: dict[str, FileStamp | None],
+    names: tuple[str, ...] = _GAME_ERROR_FILES,
+) -> dict[str, Any] | None:
+    """The error report Ren'Py wrote during this launch, if any, looking only at ``names``.
+
+    An exception or script error during init shows Ren'Py's error screen, so
+    the bridge never comes up; the report says why. Only the short report
+    Ren'Py writes first is ever quoted, so only the start is read.
+    """
+    for name in names:
+        text = _read_new(project_root / name, before.get(name), max_bytes=_GAME_ERROR_READ_BYTES)
+        if text is not None:
+            return {"file": name, "text": text}
+    return None
+
+
+def _refreshed_report(project_root: Path, report: dict[str, Any]) -> dict[str, Any]:
+    """``report`` with its text read again, for an error built after Ren'Py may have finished writing it.
+
+    A second read that fails, or finds no text (the file rewritten and its
+    text not there yet), keeps the first reading.
+    """
+    text = _read_new(project_root / report["file"], None, max_bytes=_GAME_ERROR_READ_BYTES)
+    return {**report, "text": text} if text is not None else report
+
+
+def _log_tail(project_root: Path, before: FileStamp | None) -> list[str]:
+    """The last non-empty lines of the log.txt this launch wrote, or [] when it is still ``before``'s.
+
+    Where the log stops says how far startup got: at window or GL setup the
+    window never opened, which a launch timeout alone does not say.
+    """
+    text = _read_new(project_root / "log.txt", before, max_bytes=_LOG_TAIL_READ_BYTES, from_end=True)
+    lines = [_game_text(line, _GAME_LINE_CHARS).rstrip() for line in (text or "").splitlines()]
+    return [line for line in lines if line.strip()][-_LOG_TAIL_LINES:]
+
+
+def _game_error_line(summary: str) -> str:
+    """The line that says what went wrong in a Ren'Py error report.
+
+    traceback.txt ends its short report with the exception; errors.txt (a
+    script that does not parse) lists ``File "...", line N: message`` entries
+    and ends with the version and date.
+    """
+    raw = [line for line in summary.splitlines() if line.strip()]
+    lines = [line.strip() for line in raw]
+    if lines and lines[0].startswith("I'm sorry, but errors were detected"):
+        # errors.txt: the first error follows the two-line apology.
+        rest = [line for line in lines[1:] if "errors listed below" not in line]
+        return rest[0] if rest else lines[0]
+    # A named exception (ValueError, renpy.game.FullRestartException) or a bare
+    # Exception/Error, whose message may continue on the lines after it. The
+    # exception is the first such line after the traceback's frames: a
+    # message's own later lines can look like one too ("Bad setting\n
+    # FileNotFoundError: optional file"), or like a frame ('File
+    # "settings.json" is missing'). The frames are the indented block that
+    # starts at the first ``File "...", line N`` line, so the block ends where
+    # the unindented exception line starts.
+    frame = re.compile(r'\s*File "[^"]*", line \d+')
+    first = next((i for i, line in enumerate(raw) if frame.match(line)), None)
+    start = 0
+    if first is not None:
+        start = first + 1
+        while start < len(raw) and (raw[start][:1].isspace() or frame.match(raw[start])):
+            start += 1
+    exceptions = [line for line in lines[start:]
+                  if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
+    if exceptions:
+        return exceptions[0] if first is not None else exceptions[-1]
+    return lines[-1] if lines else ""
+
+
+def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
+    """The short part of a Ren'Py error report, bounded, and the line that says what went wrong.
+
+    The short part comes before the full traceback. errors.txt lists its
+    first error at the top and ends with the version and date, so its head is
+    kept; traceback.txt ends with the exception, so its tail is. The line is
+    read from the whole short part, which the bound could cut it from.
+    """
+    short = report["text"].split("-- Full Traceback", 1)[0].strip()
+    summary = _game_text(short, _GAME_TEXT_CHARS, keep_end=report["file"] != "errors.txt")
+    return summary, _game_text(_game_error_line(short), _GAME_LINE_CHARS)
+
+
+# Ends a phrase below: a word straight after it, or a path or file name, makes it
+# a game's own message ("Couldn't open display settings file", "Failed to open
+# audio/theme.ogg"). SDL, ALSA and Ren'Py end there or go on after ":" or " - ".
+_PHRASE_END: Final = r"\b(?!(?:[ \t]+|[./\\-])[a-z])"
+# What SDL and Ren'Py say when no window can be opened. Ren'Py logs it to
+# log.txt and may keep running, with a traceback.txt that names no display
+# ("Unknown renderer" is not one: Ren'Py logs it and tries the next renderer).
+# SDL's "No available video device" and "Couldn't open X11 display" are in
+# the SDL that Ren'Py 8.0 to 8.6 bundle (librenpython); the first is what
+# log.txt shows with an unreachable DISPLAY.
+# SDL says "<driver> not available" when SDL_VIDEODRIVER pins a driver that
+# cannot start, and Ren'Py logs that too.
+_DISPLAY_FAILURE: Final = re.compile(
+    r"no available video device|(?:x11|wayland|kmsdrm) not available"
+    r"|(?:open (?:x11 )?display|could not initialize display|connect to (?:the )?wayland display)" + _PHRASE_END)
+# What a game that exits for that reason prints, matched as phrases: a
+# traceback through renpy/display/ names those words in its frames whatever
+# the game's own error was. Ren'Py raises "Could not set video mode." once
+# every renderer has failed (renpy/display/core.py).
+_DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + r"|could not set video mode" + _PHRASE_END)
+# What SDL or ALSA says when audio cannot start, matched as phrases: a game
+# prints "Selected audio device: ..." when audio works, then may exit for an
+# unrelated reason.
+_AUDIO_EXIT: Final = re.compile(
+    r"audio device failed to open|audio target \S+ not available"
+    r"|(?:no available audio device|(?:couldn't|could not|(?:failed|unable) to) (?:init|initialize|open) (?:the )?audio"
+    r"(?: (?:device|subsystem|system|driver))?)" + _PHRASE_END)
+
+
+def _display_failed(project_root: Path, before: FileStamp | None) -> bool:
+    """Whether the log.txt this launch wrote says the display could not be opened; startup is logged first."""
+    head = _read_new(project_root / "log.txt", before, max_bytes=_GAME_ERROR_READ_BYTES)
+    return head is not None and _DISPLAY_FAILURE.search(head.lower()) is not None
+
+
+def _startup_failure(
+    project_root: Path,
+    before: dict[str, FileStamp | None],
+    report: dict[str, Any] | None,
+    details: dict[str, Any],
+    *,
+    output: str | None = None,
+) -> LaunchError:
+    """The error for a game that failed before its bridge came up.
+
+    ``report`` is the error report it wrote, if any, and ``output`` its stdout
+    and stderr if it exited. A display failure that the output, or the log.txt
+    this launch wrote, states keeps its own code. Any other failure, including
+    a crash whose traceback runs through Ren'Py's display modules, is the
+    report's ``GAME_STARTUP_ERROR``; without a report, an exit whose output
+    names an audio failure is ``AUDIO_INITIALIZATION_FAILED``, and any other
+    ``RENPY_PROCESS_EXITED``. The report is read again first (Ren'Py may have
+    been writing it when it was first seen) and attached whatever the code.
+    """
+    details = {**details, "log_tail": _log_tail(project_root, before.get("log.txt"))}
+    line = ""
+    if report is not None:
+        report = _refreshed_report(project_root, report)
+        details["file"] = report["file"]
+        details["report"], line = _report_parts(report)
+    text = (output or "").lower()
+    exited = f"Game exited (rc={details.get('returncode')}) before the bridge came up."
+    if _DISPLAY_EXIT.search(text) or _display_failed(project_root, before.get("log.txt")):
+        code, message, fix = "DISPLAY_START_FAILED", "The game could not open its display before the bridge came up.", (
+            "Install xvfb or provide a working DISPLAY (or launch with display='xvfb').")
+    elif report is not None:
+        code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
+        fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
+    elif _AUDIO_EXIT.search(text):
+        # For an exit without a report: Ren'Py normally logs an audio failure
+        # and carries on with the dummy driver, writing no report
+        # (renpy/audio/audio.py).
+        code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
+    else:
+        code, message, fix = "RENPY_PROCESS_EXITED", exited, (
+            "Read details.log_tail (a game can quit on its own checks and say why only there), "
+            "then traceback.txt / errors.txt in the project root.")
+    return LaunchError(code, message, phase="starting_renpy", suggested_fix=fix, details=details)
+
+
+def _bridge_ready(project_root: Path, session_id: str | None) -> bool:
+    """Whether this session's bridge has published a ready manifest."""
+    try:
+        read_bridge_info(project_root, require_ready=True, expected_session_id=session_id)
+    except Exception:
+        return False
+    return True
+
+
 def _raise_bridge_startup_error(code: str) -> None:
     raise LaunchError(
         code,
@@ -1092,6 +1355,8 @@ def _launch_after_project_lock(
             command = ["xvfb-run", "-a", *command]
 
         _phase("starting_renpy")
+        # What the game folder held before this launch: anything else Ren'Py wrote.
+        stamps = _file_stamps(project.root)
         try:
             process = subprocess.Popen(
                 command,
@@ -1136,12 +1401,35 @@ def _launch_after_project_lock(
     )
     deadline = time.time() + startup_timeout
     _phase("waiting_for_bridge", port=port or None)
+    game_error: dict[str, Any] | None = None
+    game_error_seen = 0.0
+    bridge_published = False
+
+    def startup_failure(report: dict[str, Any] | None, output: str | None = None, **details: Any) -> LaunchError:
+        details.update(phases=phases, environment=capabilities.to_dict())
+        return _startup_failure(project.root, stamps, report, details, output=output)
 
     try:
         while time.time() < deadline:
             _raise_if_cancelled(cancel_event, phase="waiting_for_bridge")
             if startup_event.is_set() and startup_code[0] is not None:
                 _raise_bridge_startup_error(startup_code[0])
+            if game_error is None:
+                game_error = _new_game_error(project.root, stamps)
+                game_error_seen = time.monotonic()
+            elif (not bridge_published and process.poll() is None
+                  and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S
+                  and not _bridge_ready(project.root, session_id)):
+                # A report, a running game and no published bridge for the
+                # grace period: the game stopped before the bridge's init block.
+                # Known limit: a game whose own exception handler took an error
+                # raised before that block, and which needs longer than the
+                # grace to reach it, is stopped too. Once the bridge has
+                # published, a report stops nothing: a later error leaves the
+                # game on its error screen with a bridge that answers. A bridge
+                # that published since the loop's last look is pinged below
+                # rather than stopped; an exit is classified by its own output.
+                raise startup_failure(game_error)
             if process.poll() is not None:
                 stdout_reader.join(timeout=0.2)
                 stderr_reader.join(timeout=0.2)
@@ -1149,22 +1437,10 @@ def _launch_after_project_lock(
                     _raise_bridge_startup_error(startup_code[0])
                 out = stdout_reader.tail().decode("utf-8", "replace")
                 err = stderr_reader.tail().decode("utf-8", "replace")
-                combined = (out + "\n" + err).lower()
-                code = "RENPY_PROCESS_EXITED"
-                suggested = "Inspect traceback.txt / errors.txt in the project root."
-                if "audio" in combined and ("fail" in combined or "error" in combined):
-                    code = "AUDIO_INITIALIZATION_FAILED"
-                    suggested = "Relaunch with audio='dummy'."
-                if "display" in combined or "x11" in combined or "wayland" in combined:
-                    code = "DISPLAY_START_FAILED"
-                    suggested = "Install xvfb or provide a working DISPLAY."
-                raise LaunchError(
-                    code,
-                    f"Game exited (rc={process.returncode}) before the bridge came up.",
-                    phase="starting_renpy",
-                    suggested_fix=suggested,
-                    details={"stdout": out[-4000:], "stderr": err[-4000:], "returncode": process.returncode},
-                )
+                raise startup_failure(game_error or _new_game_error(project.root, stamps), out + "\n" + err,
+                                      stdout=_game_text(out, _GAME_TEXT_CHARS, keep_end=True),
+                                      stderr=_game_text(err, _GAME_TEXT_CHARS, keep_end=True),
+                                      returncode=process.returncode)
             try:
                 info = read_bridge_info(
                     project.root,
@@ -1174,6 +1450,7 @@ def _launch_after_project_lock(
             except Exception:
                 time.sleep(0.3)
                 continue
+            bridge_published = True
             try:
                 client = BridgeClient(
                     BridgeConfig(
@@ -1185,6 +1462,11 @@ def _launch_after_project_lock(
                 reply = client.ping()
                 if not isinstance(reply, dict) or reply.get("pong") is not True:
                     raise RuntimeError(f"bridge ping returned non-pong response: {reply}")
+                # Some script errors (duplicate labels) are reported after init,
+                # so after the bridge starts; the game cannot be played.
+                parse_report = _new_game_error(project.root, stamps, names=("errors.txt",))
+                if parse_report is not None:
+                    raise startup_failure(parse_report)
                 startup_ms = int((time.monotonic() - started) * 1000)
                 phases.append(
                     {
@@ -1211,6 +1493,8 @@ def _launch_after_project_lock(
                     isolation=isolation,
                     session_id=session_id,
                 )
+            except LaunchError:
+                raise
             except Exception:
                 time.sleep(0.3)
                 continue
@@ -1243,12 +1527,17 @@ def _launch_after_project_lock(
         project_lock,
         expected_session_id=session_id,
     )
+    # Ren'Py may have written its report during the last wait, after the loop's final look.
+    report = game_error or _new_game_error(project.root, stamps)
+    if report is not None:
+        raise startup_failure(report)
     raise LaunchError(
         "BRIDGE_CONNECTION_TIMEOUT",
         f"Bridge did not come up within {startup_timeout}s",
         phase="waiting_for_bridge",
         suggested_fix="Increase timeout, check the project launches manually, or inspect log.txt.",
-        details={"phases": phases, "environment": capabilities.to_dict()},
+        details={"phases": phases, "environment": capabilities.to_dict(),
+                 "log_tail": _log_tail(project.root, stamps["log.txt"])},
     )
 
 

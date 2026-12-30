@@ -7,10 +7,52 @@ versioning.
 
 ### Added
 
+- A game whose startup error Ren'Py reports before RenForge's bridge has
+  published (a script that does not parse, a `python early` error, an
+  exception in init code that runs before the bridge's own init block) fails
+  within seconds with `GAME_STARTUP_ERROR`, its `traceback.txt` or
+  `errors.txt` in `details.report`, instead of waiting out the deadline; so
+  do duplicate labels, once the bridge answers. This holds for
+  `renforge_launch`, `renforge_jump` and `renforge_new_game`. An error after
+  the bridge has published still gives a ready launch on the error screen, as
+  before. A game whose own exception handler takes an error raised before the
+  bridge starts, and that then needs more than 3 seconds to reach it, is
+  stopped.
+- Every launch failure once the game has started (`GAME_STARTUP_ERROR`,
+  `DISPLAY_START_FAILED`, `AUDIO_INITIALIZATION_FAILED`,
+  `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`) carries
+  `details.log_tail`, the last lines of the `log.txt` this launch wrote.
+
 ### Changed
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- A game that exits before its bridge comes up is classified differently:
+  - It is `DISPLAY_START_FAILED` only on SDL's or Ren'Py's own message
+    (`No available video device`, `Couldn't open X11 display` and other
+    "open display" forms, `x11 not available`, `wayland not available`,
+    `connect to the Wayland display`, `Could not initialize display`,
+    `Could not set video mode.`), or when the `log.txt` this launch wrote says
+    the display never opened, also without a report (before,
+    `RENPY_PROCESS_EXITED`). A bare mention of display, X11 or Wayland, such
+    as a traceback through Ren'Py's display code or a game's own
+    "open display settings" log line, no longer counts.
+  - With a report it is `GAME_STARTUP_ERROR`, whatever its output says about
+    audio. Without one, it is `AUDIO_INITIALIZATION_FAILED` only on SDL's or
+    ALSA's own audio failure message (`Couldn't open audio device`,
+    `No available audio device`, `Audio target '...' not available`), not
+    on any output naming audio with "fail" or "error" (such as
+    `Selected audio device: default` before an unrelated crash), and the
+    display check still comes first.
+  - `DISPLAY_START_FAILED` says "The game could not open its display before
+    the bridge came up." and its fix adds "(or launch with display='xvfb')";
+    the `RENPY_PROCESS_EXITED` fix points at `details.log_tail` first.
+  - Its error carries `phases` and `environment`, and `file`/`report` when
+    there is a report. `stdout` and `stderr` have control characters and
+    terminal escapes removed; a cut one keeps its last 3,997 characters
+    behind "...".
+- A display failure that also wrote a report while the game kept running is
+  `DISPLAY_START_FAILED`, with the report attached.
 
 ### Fixed
 
