@@ -96,7 +96,14 @@ its launcher and version are compatible. It then checks the explicit
 `RENPY_SDK_HOME` override before falling back to the managed
 `~/.cache/renforge/sdks/` cache. Missing or invalid cached SDKs are installed
 under an inter-process lock and published atomically. Override the stable
-version with `RENPY_SDK_STABLE_VERSION`. Discovery and graph inspection never
+version with `RENPY_SDK_STABLE_VERSION`. With `stable`, a project that names
+its engine (a `renforge.json` pin, the shipped `renpy/vc_version.py`, or
+`game/script_version.txt`) gets that engine's minor version instead, and a
+project-local or cached SDK must then have the same minor. Explicit versions,
+projects with no record, and `RENPY_SDK_HOME` keep the major-version rule; see
+[Which SDK is used](MCP.md#which-sdk-is-used). `renforge_validate` follows the
+game's engine too, without ever using an SDK found inside the project, and
+refuses engines older than 8.0 as launches do. Discovery and graph inspection never
 rewrite files under an existing or shared SDK root, including read-only
 installations.
 

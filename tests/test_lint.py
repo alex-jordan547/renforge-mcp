@@ -115,7 +115,7 @@ def test_run_lint_runs_with_a_disposable_home_and_save_location(tmp_path, monkey
     from pathlib import Path
     from types import SimpleNamespace
 
-    from renforge import lint
+    from renforge import lint, sdk
     from renforge.save_isolation import TOOL_SAVES_ADAPTER_FILENAME
 
     (tmp_path / "game").mkdir()
@@ -127,7 +127,7 @@ def test_run_lint_runs_with_a_disposable_home_and_save_location(tmp_path, monkey
         seen["adapter"] = (adapter_dir / TOOL_SAVES_ADAPTER_FILENAME).is_file()
         return SimpleNamespace(returncode=0, timed_out=False, stdout="", stderr="")
 
-    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: SimpleNamespace())
+    monkeypatch.setattr(sdk, "get_or_install_sdk", lambda *_args, **_kwargs: SimpleNamespace())
     monkeypatch.setattr(lint.RenpyProject, "lint_command", lambda self, sdk: ["renpy", "lint"])
     monkeypatch.setattr(lint, "run_command", fake_run)
 

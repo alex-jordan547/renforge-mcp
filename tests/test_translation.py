@@ -226,12 +226,13 @@ def test_list_translation_strings_refuses_a_language_that_is_not_a_name(tmp_path
 @pytest.mark.parametrize("wrapper", ["translation_stats", "generate_translations", "export_dialogue"])
 def test_tool_wrappers_refuse_a_language_before_any_sdk_lookup(tmp_path: Path, monkeypatch, wrapper: str) -> None:
     """A refused language must not fetch or install a Ren'Py SDK first."""
+    from renforge import sdk
     from renforge.tools import project_ops
 
     def no_sdk(*args, **kwargs):
         raise AssertionError("no SDK lookup for an invalid language")
 
-    monkeypatch.setattr(project_ops, "get_or_install_sdk", no_sdk)
+    monkeypatch.setattr(sdk, "get_or_install_sdk", no_sdk)
     (tmp_path / "game").mkdir()
 
     result = getattr(project_ops, wrapper)(str(tmp_path), "../elsewhere")

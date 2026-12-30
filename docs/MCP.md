@@ -148,6 +148,76 @@ previous line, the interjection and the extension. If a Python call to
 `renpy.say` leaves the raw line empty, the bridge omits `dialogue` until it
 knows the current line. 8.3 and later report the displayed line.
 
+Runtime launch requires **Ren'Py 8.0 or newer**. The game's own engine and the
+selected SDK are checked before SDK download, bridge injection, or process
+launch. If either is below 8.0, launch returns
+`code="UNSUPPORTED_RENPY_VERSION"`, `phase="checking_runtime_compatibility"`,
+and `details` with the detected version, the selected version, the minimum
+version, and which of the two is too old (`source`). The agent should stop for
+that game. A `version` that is neither `stable` nor a version such as `8.3.7`,
+or a `renforge.json` pin that is not one, returns
+`code="INVALID_RENPY_VERSION"` in the same phase, with `details.source` naming
+where the bad value came from (`version`, `renforge.json`, or
+`RENPY_SDK_STABLE_VERSION`) and `details.value` the value itself (cut to 80
+characters; a value that is not a string by its type). Selecting a newer SDK does
+not bypass a legacy game's engine requirement. The same refusal applies to
+autopilot, the low-level Python launcher, `renforge_validate` (whose shadow
+lint needs Ren'Py 8), and the one-shot SDK commands (dashboard lint,
+translations, dialogue export, web build, distribution); the dashboard's story
+map of such a game is built from the scan alone, without the native dump. It
+does the same, without a notice, for a malformed `renforge.json` pin
+or any other failure to run the dump; a launch or `renforge_validate` reports
+the pin.
+
+### Which SDK is used
+
+With `version="stable"` (the default) a game that records its engine gets that
+engine's minor version. The record is read in this order:
+
+1. a `renpy_version` pin in the project's `renforge.json`
+   (`{"renpy_version": "8.3.7"}`), a file Ren'Py never reads, for source
+   projects;
+2. the shipped engine's `renpy/vc_version.py`, or `renpy/__init__.py` for
+   Ren'Py 8.0, which keeps its version there;
+3. the `game/script_version.txt` that Ren'Py writes into builds. Adding one to
+   a source project is not a neutral pin: Ren'Py turns developer mode off when
+   it exists.
+
+A game folder is untrusted content, so these files count only as regular files
+inside the project: a version file that is a link (wherever it points), a FIFO
+or a device is ignored, as is a `renpy/` or `game/` folder that links out of the
+project. A version is three dotted ASCII numbers such as `8.3.7`, each at most
+four digits without a leading zero. A `version` may add a build suffix
+(`8.1.2.23090503`); a `renforge.json` pin may not. A pin or `version` outside
+that is `INVALID_RENPY_VERSION`, and a malformed engine file records nothing.
+
+For such a game, an SDK inside the project or in the cache counts only if it
+has the same minor version and the same or a newer patch: an 8.1 game runs on
+8.1.x, never on 8.5, because Ren'Py does not load scripts across a minor
+version. If the exact release cannot be downloaded (a patch renpy.org does not
+serve), the error says so; pin another release of that minor in
+`renforge.json`, pass `version`, or set `RENPY_SDK_HOME`.
+
+Everything else keeps the major-version rule (any 8.x SDK that is the same or
+newer): an explicit `version` such as `8.3.7`, a project that records no
+engine (it uses `RENPY_SDK_STABLE_VERSION`), and an SDK in `RENPY_SDK_HOME`.
+`RENPY_SDK_HOME` is the user's explicit choice and wins even for a game that
+records another minor, and for such a game it comes before an SDK the project
+ships; unset it to let each game pick its engine.
+
+A build that ships both a 7.x and an 8.0 engine (7.4 and 7.5 builds do) counts
+as 8.0 only when it ships a Python 3 runtime (`lib/py3-*` or `lib/python3*`);
+otherwise its own launcher runs the Python 2 engine its scripts are written
+for, so it is refused. Without a `lib/` folder (a macOS bundle keeps the
+runtimes elsewhere; a partial copy), the compiled engine decides: a `renpy/`
+with `.pyo` files and no `__pycache__/` is the Python 2 engine and is refused,
+and anything else counts as 8.0. A `lib/` that links out of the project counts
+as no `lib/`. An SDK is read following its links: links inside it (a stow or Nix
+layout) are followed, since it is the code RenForge runs. Read-only
+tools that run the SDK (the dashboard's story map, translation statistics,
+dialogue export) may download the SDK a game records the first time they run
+on it.
+
 ## Save isolation
 
 Isolation is **opt-in**. Pass `savedir="temporary"` to a launch, or set
@@ -679,8 +749,14 @@ Editor commit and undo gates refuse a shadow with skipped source directories
 eligible because its placeholders let lint validate references.
 
 `checks` currently accepts only `["lint"]`. `version` selects the Ren'Py SDK:
-`stable` (default, honoring `RENPY_SDK_STABLE_VERSION`) or an explicit version
-such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
+`stable` (default) or an explicit version such as `8.5.3`. With `stable`, a
+game that records its engine gets that engine's minor, as for a launch (see
+[Which SDK is used](#which-sdk-is-used)), and a game with no record gets
+`RENPY_SDK_STABLE_VERSION`; an SDK inside the project is never used. A game or
+SDK older than 8.0 returns `UNSUPPORTED_RENPY_VERSION`, and a malformed
+`version` or `renforge.json` pin `INVALID_RENPY_VERSION`, before any download,
+with the same fields as a launch's refusal plus `checks` and
+`details.project_path`. The result reports the resolved `sdk_version`. `timeout=0`
 derives
 `min(180, max(1, attestation_timeout*3))` (90 seconds with the default 30-second
 attestation budget); explicit values are clamped to 1-600 seconds. Lint runs

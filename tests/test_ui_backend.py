@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from renforge import sdk as sdk_module
 from renforge.ui import activity as activity_module
 from renforge.ui import graph
 from renforge.ui import poller
@@ -702,7 +703,7 @@ def test_story_map_caches_after_first_build(tmp_path: Path, monkeypatch) -> None
         "RenpyProject",
         lambda root: SimpleNamespace(abs_root=Path(root).resolve()),
     )
-    monkeypatch.setattr(graph, "get_or_install_sdk", lambda **_kwargs: "sdk")
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: "sdk")
 
     first = graph.build_story_map(project)
     second = graph.build_story_map(project)
@@ -726,6 +727,23 @@ def test_story_map_signature_changes_on_script_or_autopilot_change(tmp_path: Pat
     (autopilot_dir / "autopilot.json").write_text("{}", encoding="utf-8")
     with_autopilot_sig = graph._story_map_signature(project)
     assert changed_script_sig != with_autopilot_sig
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_story_map_signature_follows_a_linked_autopilot_report(tmp_path: Path) -> None:
+    # Autopilot writes its report through a link and the map reads through it:
+    # a rewrite of the target must not leave the cached map in place.
+    project = _project_root(tmp_path)
+    (project / ".renforge").mkdir(exist_ok=True)
+    target = tmp_path / "autopilot-target.json"
+    target.write_text("{}", encoding="utf-8")
+    try:
+        (project / ".renforge" / "autopilot.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    before = graph._story_map_signature(project)
+    target.write_text('{"labels_covered": ["start"]}', encoding="utf-8")
+    assert graph._story_map_signature(project) != before
 
 
 class _FakePollerClient:

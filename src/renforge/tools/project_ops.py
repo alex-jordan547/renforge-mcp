@@ -12,8 +12,9 @@ from .. import build as _build
 from .. import docs as _docs
 from .. import translation as _tr
 from ..assets import analyze_assets
+from ..launch_env import LaunchError
 from ..project import RenpyProject
-from ..sdk import RenpySdk, get_or_install_sdk
+from ..sdk import RenpySdk, get_or_install_sdk, resolve_supported_sdk
 
 
 def _project(project_path: str) -> tuple[RenpyProject | None, dict | None]:
@@ -24,11 +25,18 @@ def _project(project_path: str) -> tuple[RenpyProject | None, dict | None]:
 
 
 def _sdk_project(project_path: str, version: str) -> tuple[RenpySdk | None, RenpyProject | None, dict | None]:
+    """The project and the SDK to run it on, or the error to return instead.
+
+    A game or SDK older than Ren'Py 8.0 is refused, as for a launch, before
+    any download.
+    """
     project, err = _project(project_path)
     if err:
         return None, None, err
     try:
-        return get_or_install_sdk(version, project_root=project.abs_root), project, None
+        return resolve_supported_sdk(version, project_root=project.abs_root), project, None
+    except LaunchError as exc:
+        return None, None, exc.to_dict()
     except Exception as exc:
         return None, None, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

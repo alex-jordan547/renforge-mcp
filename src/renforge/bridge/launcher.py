@@ -31,7 +31,7 @@ from ..launch_env import (
 )
 from ..project import RenpyProject
 from ..save_isolation import LaunchIsolation, resolve_launch_isolation
-from ..sdk import RenpySdk
+from ..sdk import RenpySdk, require_supported_runtime
 from .artifacts import (
     ArtifactOwnershipError,
     allocate_and_materialize,
@@ -1275,6 +1275,7 @@ def launch_with_bridge(
 ) -> BridgeSession:
     """Launch a bridge while exclusively owning this project's artifacts."""
     language = normalize_language(language)
+    require_supported_runtime(sdk.version, project_root=project.abs_root)
     project_lock = ProjectBridgeLock(project.root)
     project_lock.acquire()
     editor_coordinator: EditorCoordinator | None = None

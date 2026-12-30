@@ -1,4 +1,8 @@
-"""Single-session live acceptance for the demo editor workflow."""
+"""Single-session live acceptance for the demo editor workflow.
+
+It runs on the engine the demo pins in ``renforge.json`` and ignores
+``RENFORGE_SDK_VERSION``; ``RENPY_SDK_HOME``, when set, still wins.
+"""
 
 from __future__ import annotations
 
@@ -18,9 +22,11 @@ _DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo_game"
 
 @pytest.fixture(scope="module")
 def sdk():
-    from renforge.sdk import DEFAULT_RENPY_VERSION, get_or_install_sdk
+    """The engine the demo pins in ``renforge.json``."""
+    from renforge.sdk import get_or_install_sdk
 
-    return get_or_install_sdk(os.environ.get("RENFORGE_SDK_VERSION", DEFAULT_RENPY_VERSION))
+    # The demo pins its engine in renforge.json, as in test_integration_sdk.py.
+    return get_or_install_sdk("stable", project_root=_DEMO)
 
 
 @pytest.fixture

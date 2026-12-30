@@ -3,6 +3,9 @@ import inspect
 import json
 from pathlib import Path
 
+import pytest
+
+import renforge.sdk as sdk_module
 from renforge.server import create_app
 from renforge.tool_definitions import TOOL_DEFINITIONS
 from renforge.tool_registration import DOMAIN_MODULES
@@ -269,12 +272,10 @@ def _validate_project(tmp_path: Path) -> Path:
 def test_validate_wrapper_normalizes_staged_paths(monkeypatch, tmp_path) -> None:
     import shutil
 
-    import renforge.tools.validate as validate_tool
-
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -305,7 +306,7 @@ def test_validate_reports_media_placeholder_count(monkeypatch, tmp_path) -> None
     (project / "game" / "bg.png").write_bytes(b"x" * 100)
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -337,7 +338,7 @@ def test_validate_failure_with_placeholders_says_the_shadow_was_approximate(
         encoding="utf-8",
     )
     sdk = RenpySdk(version="8.5.3", root=sdk_root)
-    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *args, **kwargs: sdk)
 
     monkeypatch.delenv("RENFORGE_SHADOW_MEDIA", raising=False)
     failed = validate_tool.validate_project(str(project))
@@ -366,7 +367,7 @@ def test_validate_cleanup_failure_after_a_failed_lint_still_gives_the_hint(
     sdk_root.mkdir()
     (sdk_root / "renpy.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
     sdk = RenpySdk(version="8.5.3", root=sdk_root)
-    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *args, **kwargs: sdk)
     monkeypatch.delenv("RENFORGE_SHADOW_MEDIA", raising=False)
 
     def _cleanup(_root: Path) -> None:
@@ -407,7 +408,7 @@ def test_validate_hint_is_not_given_when_only_linked_files_are_placeholders(
     sdk_root.mkdir()
     (sdk_root / "renpy.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
     sdk = RenpySdk(version="8.5.3", root=sdk_root)
-    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *args, **kwargs: sdk)
     monkeypatch.delenv("RENFORGE_SHADOW_MEDIA", raising=False)
 
     failed = validate_tool.validate_project(str(project))
@@ -445,7 +446,7 @@ def test_validate_project_does_not_create_project_state(monkeypatch, tmp_path) -
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -460,7 +461,6 @@ def test_validate_project_does_not_create_project_state(monkeypatch, tmp_path) -
 
 
 def test_validate_wrapper_excludes_manifest_owned_artifacts(monkeypatch, tmp_path) -> None:
-    import renforge.tools.validate as validate_tool
     from renforge.util.files import atomic_write_private_json, ensure_private_directory
 
     project = _validate_project(tmp_path)
@@ -500,7 +500,7 @@ def test_validate_wrapper_excludes_manifest_owned_artifacts(monkeypatch, tmp_pat
     )
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -523,7 +523,7 @@ def test_validate_wrapper_excludes_manifest_owned_artifacts(monkeypatch, tmp_pat
 
 
 def test_validate_never_uses_a_project_local_sdk(monkeypatch, tmp_path) -> None:
-    import renforge.tools.validate as validate_tool
+    from renforge.sdk import EngineRecord
 
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
@@ -534,29 +534,30 @@ def test_validate_never_uses_a_project_local_sdk(monkeypatch, tmp_path) -> None:
         captured.update(kwargs)
         return sdk
 
-    monkeypatch.setattr(validate_tool, "get_or_install_sdk", fake_sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", fake_sdk)
     wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
 
     result = wrapper(str(project))
 
     assert result["ok"] is True, result
     assert result["sdk_version"] == "8.5.3"
-    assert captured == {"version": "stable"}
+    # The game's recorded engine still picks the minor; SDKs inside the project never run.
+    assert captured == {"version": "stable", "project_root": project.resolve(), "project_sdks": False,
+                        "engine": EngineRecord(None)}
 
     captured.clear()
     explicit = wrapper(str(project), version="8.5.3")
 
     assert explicit["ok"] is True, explicit
     assert explicit["sdk_version"] == "8.5.3"
-    assert captured == {"version": "8.5.3"}
+    assert captured == {"version": "8.5.3", "project_root": project.resolve(), "project_sdks": False,
+                        "engine": EngineRecord(None)}
 
 
 def test_validate_does_not_log_staged_source_text(monkeypatch, tmp_path) -> None:
-    import renforge.tools.validate as validate_tool
-
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
-    monkeypatch.setattr(validate_tool, "get_or_install_sdk", lambda *args, **kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *args, **kwargs: sdk)
     wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
     secret = "SECRET_STAGED_SOURCE_MUST_NOT_APPEAR"
 
@@ -584,7 +585,6 @@ def test_validate_invalid_project_returns_structured_error(tmp_path) -> None:
 def test_validate_wrapper_ignores_manifest_names_without_injected_prefix(
     monkeypatch, tmp_path
 ) -> None:
-    import renforge.tools.validate as validate_tool
     from renforge.util.files import atomic_write_private_json, ensure_private_directory
 
     project = _validate_project(tmp_path)
@@ -611,7 +611,7 @@ def test_validate_wrapper_ignores_manifest_names_without_injected_prefix(
     )
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -624,8 +624,6 @@ def test_validate_wrapper_ignores_manifest_names_without_injected_prefix(
 
 
 def test_validate_wrapper_excludes_known_injected_prefixes(monkeypatch, tmp_path) -> None:
-    import renforge.tools.validate as validate_tool
-
     project = _validate_project(tmp_path)
     (project / "game" / "zzrenforge_bridge_deadbeef.rpy").write_text(
         "init python:\n    pass\n",
@@ -636,7 +634,7 @@ def test_validate_wrapper_excludes_known_injected_prefixes(monkeypatch, tmp_path
     (injected_assets / "font.ttf").write_bytes(b"font")
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -649,12 +647,10 @@ def test_validate_wrapper_excludes_known_injected_prefixes(monkeypatch, tmp_path
 
 
 def test_validate_wrapper_returns_editor_error_measurements(monkeypatch, tmp_path) -> None:
-    import renforge.tools.validate as validate_tool
-
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
     monkeypatch.setattr(
-        validate_tool,
+        sdk_module,
         "get_or_install_sdk",
         lambda *args, **kwargs: sdk,
     )
@@ -700,3 +696,41 @@ def test_validate_wrapper_returns_editor_error_measurements(monkeypatch, tmp_pat
     assert unsupported["ok"] is False
     assert isinstance(unsupported["error"], str)
     assert unsupported["code"] == "VALIDATE_CHECKS_UNSUPPORTED"
+
+
+def test_validate_reports_a_malformed_renforge_json_pin(monkeypatch, tmp_path) -> None:
+    project = _validate_project(tmp_path)
+    (project / "renforge.json").write_text('{"renpy_version": "8.5"}', encoding="utf-8")
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk",
+                        lambda *_a, **_k: pytest.fail("must not resolve an SDK for a malformed pin"))
+    wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
+
+    result = wrapper(str(project))
+
+    assert result["ok"] is False
+    assert result["code"] == "INVALID_RENPY_VERSION"
+    assert "renpy_version" in result["error"]
+    assert result["checks"] == ["lint"]
+    assert result["details"] == {"version": "stable", "source": "renforge.json", "value": "8.5",
+                                 "project_path": str(project)}
+    # The same fields as every other path's refusal.
+    assert result["phase"] == "checking_runtime_compatibility"
+    assert result["suggested_fix"]
+    assert result["message"] == result["error"]
+
+
+def test_validate_refuses_a_project_on_an_engine_older_than_8(monkeypatch, tmp_path) -> None:
+    """The shadow lint needs Ren'Py 8; a project that records 7.x is refused, as a launch is."""
+    project = _validate_project(tmp_path)
+    (project / "renforge.json").write_text('{"renpy_version": "7.4.11"}', encoding="utf-8")
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk",
+                        lambda *_a, **_k: pytest.fail("must not resolve an SDK below 8.0"))
+    wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
+
+    result = wrapper(str(project))
+
+    assert result["ok"] is False
+    assert result["code"] == "UNSUPPORTED_RENPY_VERSION"
+    assert result["details"]["project_path"] == str(project)
+    assert result["details"]["minimum_version"] == "8.0.0"
+    assert result["checks"] == ["lint"]

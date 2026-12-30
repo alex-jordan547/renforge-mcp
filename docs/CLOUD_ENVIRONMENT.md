@@ -174,7 +174,7 @@ Key environment variables for cloud environments:
 | `PYTHONPATH` | Python module search path | Should include `src/` |
 | `RENPY_SDK_CACHE_DIR` | Ren'Py SDK cache location | `~/.cache/renforge/sdks` |
 | `RENFORGE_SDK_TESTS` | Enable the broad real-SDK integration suite | Unset (opt-in locally) |
-| `RENFORGE_SDK_VERSION` | SDK version used by that integration suite | `8.5.3` (`DEFAULT_RENPY_VERSION`) |
+| `RENFORGE_SDK_VERSION` | SDK version used by that integration suite (demo-based tests use the engine the demo pins in `renforge.json`) | `8.5.3` (`DEFAULT_RENPY_VERSION`) |
 | `RENFORGE_*_LIVE` | Enable specific live test suites | Unset (opt-in per suite) |
 
 ## Running Tests
@@ -205,8 +205,12 @@ RENFORGE_SDK_TESTS=1 RENFORGE_SDK_VERSION=8.5.3 \
 This covers SDK lint/dump behavior, bridge lifecycle, screenshots, reload,
 screen and scene inspection, semantic input, choices, save/load, autopilot, and
 the representative Live Editor demo route. Demo tests receive a temporary copy
-of `examples/demo_game`; the committed fixture remains read-only input. The
-minimal one-file fixture games are written to pytest's temporary folder.
+of `examples/demo_game` and run on the engine it pins in `renforge.json`; the
+committed fixture remains read-only input. `test_integration_sdk_live_demo_acceptance.py`
+uses only the demo, so it ignores `RENFORGE_SDK_VERSION` altogether; the CI job
+and cache key named after that variable match it only because the demo pins the
+same 8.5.3. Change both together. The minimal one-file fixture games
+are written to pytest's temporary folder.
 
 Missing SDK/display prerequisites are failures in the dedicated CI job. A
 normal `pytest` invocation leaves `RENFORGE_SDK_TESTS` unset and skips these

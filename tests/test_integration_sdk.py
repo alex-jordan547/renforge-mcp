@@ -7,7 +7,8 @@ Opt-in: these download/use a real Ren'Py SDK and invoke it. Enable with::
         tests/test_integration_sdk_live_demo_acceptance.py
 
 Optionally pin the version with ``RENFORGE_SDK_VERSION`` (default: the
-``DEFAULT_RENPY_VERSION`` RenForge ships with).
+``DEFAULT_RENPY_VERSION`` RenForge ships with). Tests built on the demo game
+use the engine it declares in ``renforge.json`` instead.
 Each test runs against a temp copy of the demo so the committed one is never
 polluted with compiled ``.rpyc``/cache artifacts.
 """
@@ -29,10 +30,15 @@ pytestmark = pytest.mark.skipif(
 _DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo_game"
 
 
-@pytest.fixture(scope="module")
-def sdk():
+@pytest.fixture
+def sdk(request):
+    """The demo's pinned engine for demo-based tests, else ``RENFORGE_SDK_VERSION``."""
     from renforge.sdk import DEFAULT_RENPY_VERSION, get_or_install_sdk
 
+    # The demo pins its engine in renforge.json, so demo-based tests use that
+    # SDK; RENFORGE_SDK_VERSION selects the engine for any other test.
+    if "demo_copy" in request.fixturenames:
+        return get_or_install_sdk("stable", project_root=_DEMO)
     return get_or_install_sdk(os.environ.get("RENFORGE_SDK_VERSION", DEFAULT_RENPY_VERSION))
 
 
@@ -1342,7 +1348,8 @@ def _installed_minor(sdk) -> tuple[int, int]:
     """
     from renforge.sdk import _sdk_internal_version
 
-    installed = _sdk_internal_version(Path(sdk.root))
+    # Follow the SDK's own links, as the resolver does when it validates one.
+    installed = _sdk_internal_version(Path(sdk.root), follow_links=True)
     assert installed is not None, sdk
     major, minor = installed.split(".")[:2]
     return int(major), int(minor)
@@ -1358,6 +1365,7 @@ def _minimal_game(root: Path, script: str) -> Path:
 def test_lint_leaves_the_players_persistent_data_alone(sdk, tmp_path: Path, monkeypatch) -> None:
     """Ren'Py writes persistent data whenever it starts, lint included."""
     from renforge import lint
+    from renforge import sdk as sdk_module
 
     game = _minimal_game(tmp_path / "lint_game", """
 define config.save_directory = "renforge-lint-canary"
@@ -1367,7 +1375,7 @@ label start:
 """)
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
 
@@ -1383,6 +1391,7 @@ label start:
 def test_lint_keeps_its_private_savedir_when_the_game_sets_one_early(sdk, tmp_path: Path, monkeypatch) -> None:
     """A game's python early may point config.savedir at the player's folder; lint still reads and writes none of it."""
     from renforge import lint
+    from renforge import sdk as sdk_module
 
     player = tmp_path / "player-saves"
     player.mkdir()
@@ -1403,7 +1412,7 @@ label start:
     marker = tmp_path / "savedir-used.txt"
     monkeypatch.setenv("RENFORGE_TEST_PLAYER_SAVEDIR", str(player))
     monkeypatch.setenv("RENFORGE_TEST_SAVEDIR_MARKER", str(marker))
-    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
 
     result = lint.run_lint(game, timeout=180)
 
@@ -1625,3 +1634,19 @@ label start:
         loaded = client.load_slot("menu-a")
         assert loaded["ok"] is True, loaded
         assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+
+
+# --- engine selection ---
+
+
+def test_the_demo_runs_on_the_engine_it_pins(sdk, demo_copy: Path) -> None:
+    from renforge.sdk import bundled_engine_version
+
+    pinned = bundled_engine_version(demo_copy)
+    assert pinned == "8.5.3"
+    override = os.environ.get("RENPY_SDK_HOME")
+    if override and Path(sdk.root).resolve().is_relative_to(Path(override).expanduser().resolve()):
+        # The documented precedence: a usable RENPY_SDK_HOME wins over the pin.
+        return
+    # No override, or one too old for the demo: the pinned minor's SDK.
+    assert _installed_minor(sdk) == tuple(int(part) for part in pinned.split(".")[:2])

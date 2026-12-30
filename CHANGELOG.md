@@ -7,10 +7,28 @@ versioning.
 
 ### Added
 
+- A project can pin its engine with `{"renpy_version": "X.Y.Z"}` in
+  `renforge.json`; the demo game pins 8.5.3.
+
 ### Changed
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- `version="stable"` now runs each game on the Ren'Py minor it records (the
+  `renforge.json` pin, the shipped engine, or `game/script_version.txt`), so
+  RenForge may download more SDKs. `renforge_validate` follows it too. The
+  version files are read only as regular files: a version file that is itself
+  a link is not read, and a folder link is followed only while it stays inside
+  the project.
+- Launches, autopilot, `renforge_validate`, and one-shot SDK commands (lint,
+  translations, builds) refuse games and SDKs older than Ren'Py 8.0 with
+  `UNSUPPORTED_RENPY_VERSION`, and a malformed version selector or pin with
+  `INVALID_RENPY_VERSION`. A `version` or `RENPY_SDK_STABLE_VERSION` with a
+  leading zero, a component over four digits, or non-ASCII digits, accepted
+  before, is now refused that way.
+- The dashboard's story map is rebuilt when the engine-version files change
+  or a dual Python 2/3 build gains or loses its Python 3 runtime, since those
+  now decide which SDK its dump runs on.
 
 ### Fixed
 
@@ -132,6 +150,9 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- A Ren'Py 8.0.x SDK, which records its version in `renpy/__init__.py`
+  rather than `renpy/vc_version.py`, is now recognised, so `version="8.0.3"`
+  can use a cached or downloaded 8.0 SDK.
 
 ## [0.7.6] - 2026-11-18
 

@@ -9,7 +9,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk
+from ..sdk import PROJECT_FILE, dual_build_runs_python3, resolve_supported_sdk
 from ..scanner import scan_project
 from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
@@ -101,7 +101,32 @@ def resolve_game_file_path(
     }
 
 
-def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
+# What decides which engine the dump runs on (or whether it is refused), so a
+# corrected pin or an updated engine rebuilds a map cached without the dump.
+_ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
+    (PROJECT_FILE,),
+    ("renpy", "vc_version.py"),
+    ("renpy", "__init__.py"),
+    ("game", "script_version.txt"),
+)
+
+
+def _entry_signature(path: Path, *, follow_links: bool = False) -> tuple[int, int, int, int]:
+    """``(mtime_ns, size, st_dev, st_ino)`` of the entry *path* itself, or zeros when
+    it is missing: a file replaced by another of the same size and time, or a
+    link retargeted, changes it, as for the game scripts. ``follow_links`` signs
+    the file a link leads to, for an input whose reader follows it."""
+    try:
+        stats = path.stat() if follow_links else path.lstat()
+    except OSError:
+        return (0, 0, 0, 0)
+    return (stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino)
+
+
+def _story_map_signature(
+    project_root: Path,
+) -> tuple[tuple[Any, ...], tuple[int, int, int, int], tuple[Any, ...]]:
+    """What the cached story map depends on: the scripts, autopilot coverage, and the engine-version files and runtimes."""
     game_root = project_root / "game"
     entries: list[tuple[str, int, int, int, int]] = []
     # A game/ link that leads out of the project, or to RenForge's state, would list another tree.
@@ -120,17 +145,21 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
             # file with the same size and time must not reuse the cached map.
             entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
-    autopilot = project_root / ".renforge" / "autopilot.json"
-    try:
-        autopilot_stats = autopilot.stat()
-        autopilot_signature = (autopilot_stats.st_mtime_ns, autopilot_stats.st_size)
-    except OSError:
-        autopilot_signature = (0, 0)
-
-    return (tuple(entries), autopilot_signature)
+    # Autopilot writes and the map reads this file through a link, so its target is signed.
+    autopilot_signature = _entry_signature(project_root / ".renforge" / "autopilot.json", follow_links=True)
+    # lib/ (or, without it, the compiled engine) only decides which engine of
+    # a dual build runs: the decision is kept, not the folder's names.
+    engine_signature = (*(_entry_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),
+                        dual_build_runs_python3(project_root))
+    return (tuple(entries), autopilot_signature, engine_signature)
 
 
 def build_story_map(project_root: str) -> dict:
+    """The dashboard's label graph: the static scan, with label locations from Ren'Py's JSON dump when it runs.
+
+    The dump is skipped (and nothing downloaded) for a game or SDK older than
+    Ren'Py 8.0, or when it fails; the map then rests on the scan alone.
+    """
     root = Path(project_root).expanduser().resolve()
     if not root.is_dir():
         return {"ok": False, "error": f"Project root does not exist: {root}", "nodes": [], "edges": []}
@@ -152,7 +181,9 @@ def build_story_map(project_root: str) -> dict:
     native_locations: dict[str, dict] = {}
     try:
         project = RenpyProject(root)
-        sdk = get_or_install_sdk(project_root=project.abs_root)
+        # A game older than Ren'Py 8.0 is refused (and the map built from the
+        # scan alone) before any SDK download.
+        sdk = resolve_supported_sdk(project_root=project.abs_root)
         raw_dump = run_native_dump(sdk, project)
         for definition in normalize_definitions(raw_dump):
             if definition.get("kind") == "label" and definition.get("name"):

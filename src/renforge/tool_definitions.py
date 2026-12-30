@@ -95,6 +95,24 @@ _ISOLATION_PARAMETER_SCHEMAS = {
 }
 
 
+# How `stable` picks a game's engine; shared by launch and validate. {sdks} is
+# the SDKs that must match the recorded minor: validate never uses a project's.
+_ENGINE_SELECTION = (
+    "`stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the "
+    "shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else the "
+    "configured stable SDK (`RENPY_SDK_STABLE_VERSION`). For a game that records its engine, {sdks} must "
+    "have the same minor and the same or a newer patch; an explicit version, a project with no record, and "
+    "RENPY_SDK_HOME accept any SDK of the same major that is the same or newer. A game or SDK older than Ren'Py "
+    "8.0 returns UNSUPPORTED_RENPY_VERSION, and a malformed `version` or `renforge.json` pin returns "
+    "INVALID_RENPY_VERSION, before any download."
+)
+_LAUNCH_VERSION = (
+    "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). "
+    + _ENGINE_SELECTION.format(sdks="a project or cached SDK")
+)
+# jump and new_game relaunch through renforge_launch, with the same selector.
+_RELAUNCH_VERSION = "Same as `renforge_launch`'s `version`: `stable` (default) follows the game's recorded engine."
+
 TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_info": ToolDefinition(
         description=(
@@ -252,8 +270,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "500 MiB, and 50000 directories (media placeholders count as files, not bytes) and are configurable with "
             "`RENFORGE_SHADOW_MAX_FILES`, `RENFORGE_SHADOW_MAX_BYTES`, and `RENFORGE_SHADOW_MAX_DIRS`. Lint "
             "runs with `--error-code`, so reported errors produce a non-zero return code. This may download and cache "
-            "the Ren'Py SDK; it uses the requested `version` (or `stable`), and never a launcher found inside the "
-            "project being validated. The result reports `sdk_version` and `placeholders` (files materialized by name "
+            "the Ren'Py SDK; it uses the requested `version` (with `stable`, the engine the game records; see "
+            "`version`), and never a launcher found inside the project being validated. A game or SDK older than "
+            "Ren'Py 8.0 returns UNSUPPORTED_RENPY_VERSION, and a malformed `version` or `renforge.json` pin "
+            "INVALID_RENPY_VERSION, before any download. The result reports `sdk_version` and `placeholders` (files materialized by name "
             "only). A timeout or truncated transcript is never "
             "reported as success."
         ),
@@ -267,7 +287,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Ren'Py project root containing `game/`.",
             "version": (
                 "Ren'Py SDK version selector: `stable` (default) or an explicit version such as `8.5.3`. "
-                "`stable` honors `RENPY_SDK_STABLE_VERSION`. The project tree is never searched for an SDK."
+                + _ENGINE_SELECTION.format(sdks="a cached SDK")
+                + " The project tree is never searched for an SDK."
             ),
             "checks": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
             "staged": (
@@ -292,6 +313,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "Start or attach a running game session with Live Editor enabled by default (pass editor=false for non-editor "
             "runtime launch). Launch starts the background startup flow, usually returning while startup is still in progress; "
             "poll `renforge_launch_status` and capture with `renforge_screenshot` before interaction. "
+            "Runtime control requires Ren'Py 8.0 or newer: a pre-8 game or selected SDK returns "
+            "UNSUPPORTED_RENPY_VERSION before SDK download, bridge injection, or process launch (an explicit newer "
+            "SDK does not bypass a legacy game), and a malformed `version` returns INVALID_RENPY_VERSION. "
             "Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) "
             "to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's "
             "normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started "
@@ -324,7 +348,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "`language_applied` is `true`, `false`, or `null` when the bridge did not report a language; a "
                 "successful launch with the default savedir adds a `warning` because it changed the stored preference."
             ),
-            "version": "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`).",
+            "version": _LAUNCH_VERSION,
             "editor": "Enable/disable live editor injection; default True for interactive work.",
             "display": (
                 "Display strategy: `auto`, `native`, `xvfb`, or `external`. The accepted token `none` returns an error because "
@@ -380,7 +404,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         parameters={
             "project_path": "Project root containing the target game.",
             "target": "Label name or `file:line` destination for relaunch.",
-            "version": "Runtime version to use when restarting at target.",
+            "version": "Runtime version to use when restarting at target. " + _RELAUNCH_VERSION,
             **_ISOLATION_PARAMETERS,
         },
         parameter_schemas=dict(_ISOLATION_PARAMETER_SCHEMAS),
@@ -399,7 +423,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root containing the game to restart.",
-            "version": "Runtime version used for the fresh launch.",
+            "version": "Runtime version used for the fresh launch. " + _RELAUNCH_VERSION,
             **_ISOLATION_PARAMETERS,
         },
         parameter_schemas=dict(_ISOLATION_PARAMETER_SCHEMAS),
