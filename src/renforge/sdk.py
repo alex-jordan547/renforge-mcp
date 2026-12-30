@@ -290,16 +290,19 @@ def _sdk_internal_version(root: Path, *, follow_links: bool = False) -> str | No
     SDK root as :func:`_read_version_file` describes; a game is read without.
     """
     text = _read_version_file(root, "renpy", "vc_version.py", follow_links=follow_links)
+    # Only spaces and tabs after ``^``: ``\s`` would run over newlines, and a
+    # file of blank lines would take quadratic time.
     match = re.search(
-        rf"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
+        rf"(?m)^[ \t]*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
         text,
     )
     if match is not None:
         return match.group("version")
     init_text = _read_version_file(root, "renpy", "__init__.py", follow_links=follow_links)
     tuples: list[tuple[tuple[int, int, int], str | None]] = []
+    # The whole tuple up to its ``)``; 8.0 names its build ``vc_version``.
     for found in re.finditer(
-        rf"version_tuple\s*=\s*{_TUPLE}(?:\s*,\s*([0-9]{{1,12}}))?",
+        rf"version_tuple\s*=\s*{_TUPLE}(?:\s*,\s*(?:([0-9]{{1,12}})|vc_version))?\s*\)",
         init_text,
     ):
         triple = tuple(int(found.group(index)) for index in range(1, 4))

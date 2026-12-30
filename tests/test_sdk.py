@@ -4,6 +4,7 @@ import os
 import shutil
 import tarfile
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -174,6 +175,44 @@ def test_renpy_8_0_version_tuple_identifies_the_python3_line(tmp_path: Path) -> 
     assert sdk._validated_sdk_version(root, "8.0.3") == "8.0.3"
     assert sdk._validated_sdk_version(root, "8.1.0") is None
     assert sdk.bundled_engine_version(root) == "8.0.3"
+
+
+def _write_8_0_game(root: Path, version_tuple: str) -> None:
+    """A game whose 8.0 engine carries ``version_tuple``, with an 8.1.0 script_version.txt to fall back to."""
+    (root / "renpy").mkdir()
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 22090809\n", encoding="utf-8")
+    (root / "renpy" / "__init__.py").write_text(f"version_tuple = {version_tuple}\n", encoding="utf-8")
+    (root / "game").mkdir()
+    (root / "game" / "script_version.txt").write_text("(8, 1, 0)\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("version_tuple,internal", [
+    ("(8, 0, 3)", "8.0.3"),
+    ("(8, 0, 3, 22090809)", "8.0.3.22090809"),
+    ("(8, 0, 3, vc_version)", "8.0.3"),
+])
+def test_a_complete_version_tuple_is_the_engine(tmp_path: Path, version_tuple: str, internal: str) -> None:
+    _write_8_0_game(tmp_path, version_tuple)
+    assert sdk._sdk_internal_version(tmp_path) == internal
+    assert sdk.bundled_engine_version(tmp_path) == "8.0.3"
+
+
+@pytest.mark.parametrize("version_tuple", [
+    "(8, 0, 3oops)", "(8, 0, 3", "(8, 0, 3, 22090809", "(8, 0, 3, 22090809oops)", "(8, 0, 3, vc_version",
+])
+def test_a_malformed_version_tuple_records_nothing(tmp_path: Path, version_tuple: str) -> None:
+    _write_8_0_game(tmp_path, version_tuple)
+    assert sdk._sdk_internal_version(tmp_path) is None
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+
+
+def test_a_version_file_of_blank_lines_is_read_in_linear_time(tmp_path: Path) -> None:
+    """Quadratic matching takes over a minute at this size, linear matching milliseconds."""
+    (tmp_path / "renpy").mkdir()
+    (tmp_path / "renpy" / "vc_version.py").write_bytes(b"\n" * sdk._VERSION_FILE_MAX_BYTES)
+    started = time.monotonic()
+    assert sdk._sdk_internal_version(tmp_path) is None
+    assert time.monotonic() - started < 10
 
 
 def test_a_dual_build_with_only_python2_runtimes_is_its_python2_engine(tmp_path: Path) -> None:

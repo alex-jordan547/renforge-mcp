@@ -187,8 +187,9 @@ A game folder is untrusted content, so these files count only as regular files
 inside the project: a version file that is a link (wherever it points), a FIFO
 or a device is ignored, as is a `renpy/` or `game/` folder that links out of the
 project. A version is three dotted ASCII numbers such as `8.3.7`, each at most
-four digits without a leading zero; a pin or `version` outside that is
-`INVALID_RENPY_VERSION`, and an engine file outside it records nothing.
+four digits without a leading zero. A `version` may add a build suffix
+(`8.1.2.23090503`); a `renforge.json` pin may not. A pin or `version` outside
+that is `INVALID_RENPY_VERSION`, and a malformed engine file records nothing.
 
 For such a game, an SDK inside the project or in the cache counts only if it
 has the same minor version and the same or a newer patch: an 8.1 game runs on

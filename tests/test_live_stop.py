@@ -896,7 +896,8 @@ def test_autopilot_refuses_a_legacy_game_before_resolving_an_sdk(tmp_path, monke
     project = _make_project(tmp_path)
     (project / "renpy").mkdir()
     (project / "renpy" / "vc_version.py").write_text("version = '7.4.11.2266'\n")
-    monkeypatch.setattr(live, "get_or_install_sdk", lambda *args, **kwargs: pytest.fail("must not resolve/download SDK"))
+    # run_autopilot looks the SDK up through resolve_supported_sdk, in renforge.sdk.
+    monkeypatch.setattr("renforge.sdk.get_or_install_sdk", lambda *args, **kwargs: pytest.fail("must not resolve/download SDK"))
     result = live.run_autopilot(str(project))
     assert result["ok"] is False
     assert result["code"] == "UNSUPPORTED_RENPY_VERSION"
